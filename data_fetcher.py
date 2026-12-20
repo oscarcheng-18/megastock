@@ -1110,7 +1110,7 @@ def fetch_stock_detail(code: str, force_refresh: bool = False):
     expected_date = basic.get("price_date") or ""
     if not force_refresh:
         cached = db.get_cached_stock_detail(code, expected_date)
-        if cached and "backtest" in cached:
+        if cached and "backtest" in cached and "candles_adj" in cached:
             # Refresh live basic fields (in case watchlist/snapshot updated)
             cached["basic"] = basic
             return cached, None
@@ -1158,11 +1158,97 @@ def fetch_stock_detail(code: str, force_refresh: bool = False):
         )
         idx_c += 1
 
+    # Fetch ex-dividend / ex-right result for BOTH stocks & ETFs (used for backward-adjusted K-line & ETF dividends)
+    raw_div_results = []
+    try:
+        div_url = "https://api.finmindtrade.com/api/v4/data?" + urllib.parse.urlencode(
+            {
+                "dataset": "TaiwanStockDividendResult",
+                "data_id": code,
+                "start_date": price_start,
+            }
+        )
+        div_res = _http_get_json(div_url, timeout=15, retries=1)
+        raw_div_results = div_res.get("data") or []
+    except Exception:
+        raw_div_results = []
+
+    # Parse valid ex-dividend / ex-right events (proportional backward adjustment factor = after_price / before_price)
+    ex_events_all = []
+    for r in raw_div_results:
+        d = str(r.get("date") or "").strip()
+        bp = _parse_float(r.get("before_price"))
+        ap = _parse_float(r.get("after_price")) or _parse_float(r.get("reference_price"))
+        div_val = _parse_float(r.get("stock_and_cache_dividend")) or 0.0
+        kind = str(r.get("stock_or_cache_dividend") or "息").strip()
+        if d and bp and ap and bp > 0 and ap > 0 and ap < bp * 1.05:
+            ex_events_all.append(
+                {
+                    "date": d,
+                    "before_price": round(bp, 2),
+                    "after_price": round(ap, 2),
+                    "factor": ap / bp,
+                    "dividend": round(div_val, 4),
+                    "kind": kind,
+                }
+            )
+    ex_events_all.sort(key=lambda x: x["date"])
+
+    # Compute backward-adjusted (向前復權) OHLC + MA20/MA60 over full history
+    adj_closes = []
+    adj_raw_list = []
+    for c in full_candles:
+        cum_factor = 1.0
+        for ev in ex_events_all:
+            if ev["date"] > c["date"]:
+                cum_factor *= ev["factor"]
+        ao = round(c["open"] * cum_factor, 2)
+        ah = round(c["high"] * cum_factor, 2)
+        al = round(c["low"] * cum_factor, 2)
+        ac = round(c["close"] * cum_factor, 2)
+        adj_closes.append(ac)
+        adj_raw_list.append(
+            {
+                "date": c["date"],
+                "open": ao,
+                "high": ah,
+                "low": al,
+                "close": ac,
+                "volume_lots": c["volume_lots"],
+            }
+        )
+
+    adj_ma20_all = _compute_ma(adj_closes, 20)
+    adj_ma60_all = _compute_ma(adj_closes, 60)
+    full_candles_adj = []
+    for idx_a, ac_item in enumerate(adj_raw_list):
+        prev_c = adj_raw_list[idx_a - 1]["close"] if idx_a > 0 else ac_item["open"]
+        ac_item["spread"] = round(ac_item["close"] - prev_c, 2)
+        ac_item["ma20"] = adj_ma20_all[idx_a]
+        ac_item["ma60"] = adj_ma60_all[idx_a]
+        full_candles_adj.append(ac_item)
+
     # Slice to recent ~6 months (~183 calendar days)
     cutoff_6m = (today - timedelta(days=185)).strftime("%Y-%m-%d")
     candles_6m = [c for c in full_candles if c["date"] >= cutoff_6m]
+    candles_adj_6m = [c for c in full_candles_adj if c["date"] >= cutoff_6m]
     if len(candles_6m) < 20:
         candles_6m = full_candles[-126:]
+        candles_adj_6m = full_candles_adj[-126:]
+
+    min_6m_date = candles_6m[0]["date"] if candles_6m else cutoff_6m
+    max_6m_date = candles_6m[-1]["date"] if candles_6m else today.strftime("%Y-%m-%d")
+    ex_events_6m = [
+        {
+            "date": ev["date"],
+            "kind": ev["kind"],
+            "dividend": ev["dividend"],
+            "before_price": ev["before_price"],
+            "after_price": ev["after_price"],
+        }
+        for ev in ex_events_all
+        if min_6m_date <= ev["date"] <= max_6m_date
+    ]
 
     # 2. Institutional Investors 20D (FinMind TaiwanStockInstitutionalInvestorsBuySell)
     inst_url = "https://api.finmindtrade.com/api/v4/data?" + urllib.parse.urlencode(
@@ -1233,33 +1319,22 @@ def fetch_stock_detail(code: str, force_refresh: bool = False):
         except Exception:
             pass
     else:
-        div_url = "https://api.finmindtrade.com/api/v4/data?" + urllib.parse.urlencode(
-            {
-                "dataset": "TaiwanStockDividendResult",
-                "data_id": code,
-                "start_date": div_start,
-            }
-        )
-        try:
-            div_res = _http_get_json(div_url, timeout=15)
-            for r in div_res.get("data") or []:
-                val = _parse_float(r.get("stock_and_cache_dividend"))
-                if val and val > 0:
-                    etf_dividends.append(
-                        {
-                            "date": r.get("date"),
-                            "dividend": round(val, 4),
-                            "kind": r.get("stock_or_cache_dividend") or "息",
-                        }
-                    )
-            etf_dividends.sort(key=lambda x: x["date"])
-            if basic.get("dividend_yield") is None and etf_dividends and basic.get("close_price"):
-                cutoff_1y = (today - timedelta(days=366)).strftime("%Y-%m-%d")
-                sum_1y = sum(d["dividend"] for d in etf_dividends if d["date"] >= cutoff_1y)
-                if sum_1y > 0:
-                    basic["dividend_yield"] = round((sum_1y / basic["close_price"]) * 100.0, 2)
-        except Exception:
-            pass
+        for r in raw_div_results:
+            val = _parse_float(r.get("stock_and_cache_dividend"))
+            if val and val > 0:
+                etf_dividends.append(
+                    {
+                        "date": r.get("date"),
+                        "dividend": round(val, 4),
+                        "kind": r.get("stock_or_cache_dividend") or "息",
+                    }
+                )
+        etf_dividends.sort(key=lambda x: x["date"])
+        if basic.get("dividend_yield") is None and etf_dividends and basic.get("close_price"):
+            cutoff_1y = (today - timedelta(days=366)).strftime("%Y-%m-%d")
+            sum_1y = sum(d["dividend"] for d in etf_dividends if d["date"] >= cutoff_1y)
+            if sum_1y > 0:
+                basic["dividend_yield"] = round((sum_1y / basic["close_price"]) * 100.0, 2)
 
     inst_totals = {
         "foreign_lots": round(sum(x["foreign_lots"] for x in inst_20d), 1),
@@ -1278,6 +1353,8 @@ def fetch_stock_detail(code: str, force_refresh: bool = False):
     payload = {
         "basic": basic,
         "candles": candles_6m,
+        "candles_adj": candles_adj_6m,
+        "ex_events_6m": ex_events_6m,
         "inst_20d": inst_20d,
         "inst_totals": inst_totals,
         "eps_4q": eps_4q,

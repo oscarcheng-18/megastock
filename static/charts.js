@@ -55,12 +55,19 @@
       this.canvas = canvas;
       this.readoutEl = readoutEl;
       this.candles = [];
+      this.exEventsByDate = {};
+      this.modeLabel = "";
       this.hoverIdx = -1;
       this._bindEvents();
     }
 
-    setData(candles) {
+    setData(candles, options = {}) {
       this.candles = candles || [];
+      this.modeLabel = options.modeLabel || "";
+      this.exEventsByDate = {};
+      for (const ev of options.exEvents || []) {
+        if (ev && ev.date) this.exEventsByDate[ev.date] = ev;
+      }
       this.hoverIdx = -1;
       this.render();
       this._updateReadout(this.candles.length - 1);
@@ -118,8 +125,9 @@
       const c = this.candles[idx];
       const cls = c.spread > 0 ? "text-up" : c.spread < 0 ? "text-down" : "text-flat";
       const sign = c.spread > 0 ? "+" : "";
-      this.readoutEl.innerHTML = [
-        `<span><strong>${c.date}</strong></span>`,
+      const exEv = this.exEventsByDate[c.date];
+      const parts = [
+        `<span><strong>${c.date}</strong>${this.modeLabel ? ` (${this.modeLabel})` : ""}</span>`,
         `<span>開 ${fmtNum(c.open)}</span>`,
         `<span>高 ${fmtNum(c.high)}</span>`,
         `<span>低 ${fmtNum(c.low)}</span>`,
@@ -127,7 +135,13 @@
         `<span>量 ${Math.round(c.volume_lots).toLocaleString("zh-TW")} 張</span>`,
         `<span style="color:${COLORS.ma20}">MA20 ${c.ma20 !== null ? fmtNum(c.ma20) : "—"}</span>`,
         `<span style="color:${COLORS.ma60}">MA60 ${c.ma60 !== null ? fmtNum(c.ma60) : "—"}</span>`,
-      ].join("");
+      ];
+      if (exEv) {
+        parts.push(
+          `<span style="color:#b45309;font-weight:600">除權息日（${exEv.kind || "息"} ${Number(exEv.dividend || 0).toLocaleString("zh-TW", { maximumFractionDigits: 3 })} 元）</span>`
+        );
+      }
+      this.readoutEl.innerHTML = parts.join("");
     }
 
     render() {
@@ -280,6 +294,35 @@
 
       drawMA("ma20", COLORS.ma20);
       drawMA("ma60", COLORS.ma60);
+
+      // Draw ex-dividend / ex-right vertical markers when present (adjusted mode)
+      if (Object.keys(this.exEventsByDate).length > 0) {
+        for (let i = 0; i < n; i++) {
+          const ev = this.exEventsByDate[data[i].date];
+          if (!ev) continue;
+          const cx = Math.round(pad.left + (i + 0.5) * step) + 0.5;
+          ctx.save();
+          ctx.strokeStyle = "rgba(217, 119, 6, 0.55)";
+          ctx.lineWidth = 1;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(cx, pad.top);
+          ctx.lineTo(cx, pad.top + priceH);
+          ctx.stroke();
+          ctx.restore();
+
+          ctx.fillStyle = "#fef3c7";
+          ctx.strokeStyle = "#f59e0b";
+          ctx.lineWidth = 1;
+          ctx.fillRect(cx - 8, pad.top + 2, 16, 14);
+          ctx.strokeRect(cx - 8, pad.top + 2, 16, 14);
+          ctx.fillStyle = "#92400e";
+          ctx.font = 'bold 10px "Noto Sans TC", sans-serif';
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText("除", cx, pad.top + 9);
+        }
+      }
 
       // Hover crosshair
       if (this.hoverIdx >= 0 && this.hoverIdx < n) {
