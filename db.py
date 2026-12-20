@@ -16,7 +16,12 @@ DEFAULT_WATCHLIST = [
     ("0056", "元大高股息"),
 ]
 
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tw_stock_helper.db")
+IS_VERCEL = bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
+DB_PATH = (
+    "/tmp/tw_stock_helper.db"
+    if IS_VERCEL
+    else os.path.join(os.path.dirname(os.path.abspath(__file__)), "tw_stock_helper.db")
+)
 _db_lock = threading.RLock()
 
 
@@ -297,6 +302,59 @@ def update_stock_ma60(code: str, ma60: float):
             conn.close()
 
 
+def update_stock_yield(code: str, dividend_yield: float, valuation_date: str = None):
+    with _db_lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                "UPDATE stocks SET dividend_yield = ?, valuation_date = COALESCE(?, valuation_date) WHERE code = ?",
+                (dividend_yield, valuation_date, code.strip().upper()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_stocks_by_codes(codes: list):
+    """Return stock rows in the exact order of `codes` (used for client localStorage watchlists)."""
+    clean_codes = []
+    seen = set()
+    for c in codes or []:
+        cc = str(c or "").strip().upper()
+        if cc and cc not in seen:
+            seen.add(cc)
+            clean_codes.append(cc)
+    if not clean_codes:
+        return []
+    placeholders = ",".join("?" for _ in clean_codes)
+    with _db_lock:
+        conn = get_conn()
+        try:
+            rows = conn.execute(
+                f"""
+                SELECT code, name, is_etf, close_price, change_val, change_pct,
+                       volume_shares, pe_ratio, dividend_yield, pb_ratio,
+                       foreign_5d_shares, foreign_consec_buy, foreign_consec_sell,
+                       inst_latest_date, price_date, valuation_date, ma60
+                FROM stocks
+                WHERE code IN ({placeholders})
+                """,
+                clean_codes,
+            ).fetchall()
+            by_code = {r["code"]: dict(r) for r in rows}
+            out = []
+            for idx, cc in enumerate(clean_codes):
+                row = by_code.get(cc)
+                if row:
+                    row["sort_order"] = idx
+                    out.append(row)
+                else:
+                    out.append({"code": cc, "sort_order": idx, "name": None, "is_etf": 1 if cc.startswith("00") else 0})
+            return out
+        finally:
+            conn.close()
+
+
 def get_watchlist_stocks():
     with _db_lock:
         conn = get_conn()
@@ -418,7 +476,7 @@ def get_stock_basic(code: str):
             conn.close()
 
 
-def screen_stocks(filters: dict):
+def screen_stocks(filters: dict, watchlist_codes=None):
     """Screen listed stocks from SQLite according to user conditions."""
     where = ["close_price IS NOT NULL"]
     params = []
@@ -524,9 +582,12 @@ def screen_stocks(filters: dict):
         conn = get_conn()
         try:
             rows = conn.execute(sql, params).fetchall()
-            wl_codes = {
-                r["code"] for r in conn.execute("SELECT code FROM watchlist").fetchall()
-            }
+            if watchlist_codes is not None:
+                wl_codes = {str(c).strip().upper() for c in watchlist_codes if c}
+            else:
+                wl_codes = {
+                    r["code"] for r in conn.execute("SELECT code FROM watchlist").fetchall()
+                }
             items = []
             for r in rows:
                 d = dict(r)

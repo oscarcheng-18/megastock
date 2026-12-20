@@ -356,22 +356,37 @@ def fetch_stock_ma60(code: str):
     return None
 
 
-def ensure_watchlist_ma60():
-    """Populate missing MA60 values for current watchlist stocks."""
-    wl = db.get_watchlist_stocks()
-    missing = [w["code"] for w in wl if w.get("close_price") is not None and w.get("ma60") is None]
-    if not missing:
-        return
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(5, len(missing))) as pool:
-        future_map = {pool.submit(fetch_stock_ma60, c): c for c in missing}
-        for fut in concurrent.futures.as_completed(future_map):
-            code = future_map[fut]
-            try:
-                val = fut.result()
-                if val is not None:
-                    db.update_stock_ma60(code, val)
-            except Exception:
-                pass
+def ensure_watchlist_ma60(codes=None):
+    """Populate missing MA60 (and ETF trailing yield) for the given or stored watchlist stocks."""
+    wl = db.get_stocks_by_codes(codes) if codes is not None else db.get_watchlist_stocks()
+    missing_ma = [w["code"] for w in wl if w.get("close_price") is not None and w.get("ma60") is None]
+    missing_etf_y = [
+        (w["code"], w["close_price"], w.get("price_date"))
+        for w in wl
+        if w.get("is_etf") and w.get("dividend_yield") is None and w.get("close_price")
+    ]
+    if missing_ma:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(5, len(missing_ma))) as pool:
+            future_map = {pool.submit(fetch_stock_ma60, c): c for c in missing_ma}
+            for fut in concurrent.futures.as_completed(future_map):
+                code = future_map[fut]
+                try:
+                    val = fut.result()
+                    if val is not None:
+                        db.update_stock_ma60(code, val)
+                except Exception:
+                    pass
+    if missing_etf_y:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(missing_etf_y))) as pool:
+            future_map = {pool.submit(fetch_etf_trailing_yield, c, cp): (c, pd) for (c, cp, pd) in missing_etf_y}
+            for fut in concurrent.futures.as_completed(future_map):
+                code, pdate = future_map[fut]
+                try:
+                    val = fut.result()
+                    if val is not None:
+                        db.update_stock_yield(code, val, pdate)
+                except Exception:
+                    pass
 
 
 def sync_all_market_data():

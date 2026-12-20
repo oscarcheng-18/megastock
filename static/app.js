@@ -76,9 +76,43 @@
       .replace(/"/g, "&quot;");
   }
 
+  const DEFAULT_WL_CODES = ["2330", "2317", "2454", "0050", "0056"];
+  const WL_STORAGE_KEY = "tw_stock_helper_watchlist_v1";
+
+  function getStoredWatchlistCodes() {
+    try {
+      const raw = window.localStorage.getItem(WL_STORAGE_KEY);
+      if (raw === null) return null;
+      const arr = JSON.parse(raw);
+      return Array.isArray(arr) ? arr.map((c) => String(c).trim().toUpperCase()).filter(Boolean) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function saveStoredWatchlistCodes(codes) {
+    try {
+      const unique = [];
+      const seen = new Set();
+      for (const c of codes || []) {
+        const cc = String(c).trim().toUpperCase();
+        if (cc && !seen.has(cc)) {
+          seen.add(cc);
+          unique.push(cc);
+        }
+      }
+      window.localStorage.setItem(WL_STORAGE_KEY, JSON.stringify(unique));
+    } catch (_) {}
+  }
+
   async function apiFetch(url, options = {}) {
+    const storedWl = getStoredWatchlistCodes();
+    const extraHeaders = {};
+    if (storedWl !== null) {
+      extraHeaders["X-Watchlist-Codes"] = storedWl.join(",");
+    }
     const res = await fetch(url, {
-      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+      headers: { "Content-Type": "application/json", ...extraHeaders, ...(options.headers || {}) },
       ...options,
     });
     const data = await res.json().catch(() => ({}));
@@ -124,6 +158,9 @@
     try {
       const data = await apiFetch("/api/overview");
       state.overview = data;
+      if (getStoredWatchlistCodes() === null && Array.isArray(data.watchlist)) {
+        saveStoredWatchlistCodes(data.watchlist.map((w) => w.code));
+      }
       renderSyncStatus(data.sync);
       renderTaiex(data.taiex);
       renderWatchlist(data.watchlist, data.sync);
@@ -361,6 +398,11 @@
         method: "POST",
         body: JSON.stringify({ code: q }),
       });
+      const curCodes = getStoredWatchlistCodes() ?? [...DEFAULT_WL_CODES];
+      if (!curCodes.includes(res.added.code)) {
+        curCodes.push(res.added.code);
+        saveStoredWatchlistCodes(curCodes);
+      }
       $("watchlist-add-input").value = "";
       $("watchlist-autocomplete").classList.add("hidden");
       showToast(`已加入自選股：${res.added.code} ${res.added.name}`);
@@ -382,6 +424,8 @@
       await apiFetch(`/api/watchlist/${encodeURIComponent(code)}`, {
         method: "DELETE",
       });
+      const curCodes = getStoredWatchlistCodes() ?? [...DEFAULT_WL_CODES];
+      saveStoredWatchlistCodes(curCodes.filter((c) => c !== String(code).trim().toUpperCase()));
       showToast(`已從自選股移除：${code}`);
       await loadOverview();
       if (state.currentDetail && state.currentDetail.basic.code === code) {
@@ -399,6 +443,7 @@
   async function resetWatchlist() {
     try {
       await apiFetch("/api/watchlist/reset", { method: "POST" });
+      saveStoredWatchlistCodes([...DEFAULT_WL_CODES]);
       showToast("已恢復預設 5 檔自選股（2330、2317、2454、0050、0056）");
       await loadOverview();
     } catch (e) {

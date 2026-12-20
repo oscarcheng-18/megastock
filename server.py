@@ -107,7 +107,40 @@ def scheduler_loop():
         time.sleep(30)
 
 
+def ensure_fresh_market_data():
+    """For serverless cold starts or post-15:00 trading days, sync synchronously if cache is empty or stale."""
+    db.init_db()
+    total_cnt, _ = db.get_stock_count()
+    sync_info = db.get_meta("sync_info") or {}
+    now = datetime.now(TW_TZ)
+    today_str = now.strftime("%Y-%m-%d")
+
+    needs_sync = False
+    if total_cnt == 0:
+        needs_sync = True
+    elif now.weekday() < 5 and now.hour >= 15 and sync_info.get("market_date") != today_str:
+        last_sync_at = sync_info.get("last_sync_at") or ""
+        try:
+            last_dt = datetime.strptime(last_sync_at, "%Y-%m-%d %H:%M:%S").replace(tzinfo=TW_TZ)
+            # Retry at most every 15 minutes after 15:00 if TWSE hasn't posted today yet
+            if (now - last_dt).total_seconds() >= 900:
+                needs_sync = True
+        except Exception:
+            needs_sync = True
+
+    if needs_sync:
+        run_sync("serverless_auto")
+
+
 class AppHandler(BaseHTTPRequestHandler):
+    def _get_client_watchlist_codes(self):
+        """Read optional client-managed watchlist codes from X-Watchlist-Codes header (used on Vercel)."""
+        raw = self.headers.get("X-Watchlist-Codes")
+        if raw is None:
+            return None
+        if raw.strip() == "":
+            return []
+        return [c.strip().upper() for c in raw.split(",") if c.strip()]
     def log_message(self, fmt, *args):
         # Compact access log
         sys.stdout.write(f"[HTTP] {self.address_string()} - {fmt % args}\n")
@@ -160,11 +193,18 @@ class AppHandler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
 
         if path == "/api/overview":
+            if db.IS_VERCEL:
+                ensure_fresh_market_data()
             taiex = db.get_meta("taiex")
             sync_info = db.get_meta("sync_info") or {}
+            client_codes = self._get_client_watchlist_codes()
             if not _sync_state["is_syncing"]:
-                data_fetcher.ensure_watchlist_ma60()
-            watchlist = db.get_watchlist_stocks()
+                data_fetcher.ensure_watchlist_ma60(client_codes)
+            watchlist = (
+                db.get_stocks_by_codes(client_codes)
+                if client_codes is not None
+                else db.get_watchlist_stocks()
+            )
             total_cnt, listed_cnt = db.get_stock_count()
             self._send_json(
                 200,
@@ -184,6 +224,8 @@ class AppHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/search":
+            if db.IS_VERCEL:
+                ensure_fresh_market_data()
             q = (qs.get("q") or [""])[0]
             limit = int((qs.get("limit") or ["18"])[0])
             items = db.search_stocks(q, limit=min(max(limit, 1), 50))
@@ -191,6 +233,8 @@ class AppHandler(BaseHTTPRequestHandler):
             return
 
         if path.startswith("/api/stock/"):
+            if db.IS_VERCEL:
+                ensure_fresh_market_data()
             code = urllib.parse.unquote(path[len("/api/stock/"):]).strip()
             force = (qs.get("refresh") or ["0"])[0] == "1"
             if not code:
@@ -207,7 +251,12 @@ class AppHandler(BaseHTTPRequestHandler):
                 if err:
                     self._send_json(404, {"error": err})
                     return
-                wl_codes = {w["code"] for w in db.get_watchlist_stocks()}
+                client_codes = self._get_client_watchlist_codes()
+                wl_codes = (
+                    set(client_codes)
+                    if client_codes is not None
+                    else {w["code"] for w in db.get_watchlist_stocks()}
+                )
                 detail["in_watchlist"] = detail["basic"]["code"] in wl_codes
                 self._send_json(200, detail)
             except Exception as e:
@@ -215,9 +264,12 @@ class AppHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/screener":
+            if db.IS_VERCEL:
+                ensure_fresh_market_data()
             filters = {k: v[0] for k, v in qs.items() if v}
             filters["include_etf"] = filters.get("include_etf") in ("1", "true", "True")
-            items = db.screen_stocks(filters)
+            client_codes = self._get_client_watchlist_codes()
+            items = db.screen_stocks(filters, watchlist_codes=client_codes)
             sync_info = db.get_meta("sync_info") or {}
             total_cnt, listed_cnt = db.get_stock_count()
             self._send_json(
@@ -238,14 +290,30 @@ class AppHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/dividends":
+            if db.IS_VERCEL:
+                ensure_fresh_market_data()
             force = (qs.get("refresh") or ["0"])[0] == "1"
-            wl = db.get_watchlist_stocks()
+            client_codes = self._get_client_watchlist_codes()
+            wl = (
+                db.get_stocks_by_codes(client_codes)
+                if client_codes is not None
+                else db.get_watchlist_stocks()
+            )
             etfs = [w for w in wl if w.get("is_etf") or str(w.get("code", "")).startswith("00")]
             try:
                 cal = data_fetcher.fetch_etf_dividend_calendar(etfs, force=force)
                 self._send_json(200, cal)
             except Exception as e:
                 self._send_json(502, {"error": f"取得 ETF 配息資料時發生錯誤：{e}"})
+            return
+
+        if path == "/api/sync":
+            # Allow GET /api/sync for Vercel Cron (15:00 GMT+8 trading days)
+            ok, res = run_sync("cron_or_get")
+            if ok:
+                self._send_json(200, {"ok": True, "sync": res})
+            else:
+                self._send_json(500 if not _sync_state["is_syncing"] else 409, {"ok": False, "error": res})
             return
 
         if path == "/api/health":
@@ -259,6 +327,8 @@ class AppHandler(BaseHTTPRequestHandler):
         path = parsed.path
 
         if path == "/api/watchlist":
+            if db.IS_VERCEL:
+                ensure_fresh_market_data()
             body = self._read_json_body()
             query = str(body.get("code") or "").strip()
             if not query:
