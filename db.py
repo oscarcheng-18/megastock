@@ -353,7 +353,7 @@ def get_stocks_by_codes(codes: list):
                     row["sort_order"] = idx
                     out.append(row)
                 else:
-                    out.append({"code": cc, "sort_order": idx, "name": None, "is_etf": 1 if cc.startswith("00") else 0})
+                    out.append({"code": cc, "sort_order": idx, "name": None, "market": "TWSE", "is_etf": 1 if cc.startswith("00") else 0})
             return out
         finally:
             conn.close()

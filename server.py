@@ -130,7 +130,13 @@ def ensure_fresh_market_data():
             needs_sync = True
 
     if needs_sync:
-        run_sync("serverless_auto")
+        if _sync_lock.acquire(blocking=False):
+            _sync_lock.release()
+            run_sync("serverless_auto")
+        else:
+            # Another concurrent request is already syncing; wait up to 35s for it to finish
+            if _sync_lock.acquire(timeout=35):
+                _sync_lock.release()
 
 
 class AppHandler(BaseHTTPRequestHandler):

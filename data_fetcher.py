@@ -390,14 +390,74 @@ def ensure_watchlist_ma60(codes=None):
                     pass
 
 
-def fetch_tpex_quotes():
-    """Fetch TPEx (OTC) daily closing quotes (ordinary 4-digit stocks + 00* ETFs, excluding warrants)."""
-    url = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes"
-    rows = _http_get_json(url, timeout=22)
-    if not isinstance(rows, list):
-        raise RuntimeError("TPEx daily close quotes unexpected response")
+def fetch_tpex_quotes(target_iso_date: str = None):
+    """Fetch TPEx (OTC) daily closing quotes via fast non-warrant endpoint (~143 KB vs 5.2 MB)."""
     stocks = {}
     iso_date = None
+
+    # Primary: fast non-warrant EW table (~143 KB, ~0.2s)
+    if target_iso_date:
+        try:
+            slash = target_iso_date.replace("-", "/")
+            url = f"https://www.tpex.org.tw/www/zh-tw/afterTrading/otc?date={slash}&type=EW&response=json"
+            data = _http_get_json(url, timeout=8, retries=0)
+            if str(data.get("stat") or "").lower() == "ok":
+                iso_date = _fmt_twse_date(data.get("date") or target_iso_date.replace("-", ""))
+                tables = data.get("tables") or []
+                rows = tables[0].get("data") if tables else []
+                for r in rows or []:
+                    if not r or len(r) < 9:
+                        continue
+                    code = str(r[0]).strip().upper()
+                    name = str(r[1]).strip()
+                    if not code or not name:
+                        continue
+                    is_etf = code.startswith("00")
+                    is_normal = (len(code) == 4 and code.isdigit() and not is_etf)
+                    if not (is_etf or is_normal):
+                        continue
+                    cl = _parse_float(r[2])
+                    chg = _parse_float(r[3])
+                    op = _parse_float(r[4])
+                    hi = _parse_float(r[5])
+                    lo = _parse_float(r[6])
+                    vol = _parse_int(r[7])
+                    val = _parse_int(r[8])
+                    chg_pct = None
+                    if cl is not None and chg is not None:
+                        prev = cl - chg
+                        if prev > 0:
+                            chg_pct = round((chg / prev) * 100.0, 2)
+                    stocks[code] = {
+                        "code": code,
+                        "name": name,
+                        "market": "TPEx",
+                        "is_etf": is_etf,
+                        "close_price": cl,
+                        "open_price": op,
+                        "high_price": hi,
+                        "low_price": lo,
+                        "change_val": chg,
+                        "change_pct": chg_pct,
+                        "volume_shares": vol,
+                        "trade_value": val,
+                        "pe_ratio": None,
+                        "dividend_yield": None,
+                        "pb_ratio": None,
+                        "financial_period": None,
+                        "price_date": iso_date,
+                        "valuation_date": None,
+                    }
+                if stocks:
+                    return iso_date, stocks
+        except Exception as e:
+            print(f"[TPEx fast quotes fallback] {e}", flush=True)
+
+    # Secondary fallback: TPEx OpenAPI mainboard daily close quotes
+    url = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes"
+    rows = _http_get_json(url, timeout=10, retries=0)
+    if not isinstance(rows, list):
+        raise RuntimeError("TPEx daily close quotes unexpected response")
     for r in rows:
         code = str(r.get("SecuritiesCompanyCode") or "").strip().upper()
         name = str(r.get("CompanyName") or "").strip()
@@ -447,7 +507,7 @@ def fetch_tpex_quotes():
 def fetch_tpex_pe():
     """Fetch TPEx (OTC) daily P/E, Dividend Yield, and P/B."""
     url = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis"
-    rows = _http_get_json(url, timeout=20)
+    rows = _http_get_json(url, timeout=8, retries=0)
     if not isinstance(rows, list):
         raise RuntimeError("TPEx P/E analysis unexpected response")
     iso_date = None
@@ -475,7 +535,7 @@ def fetch_tpex_3insti_for_date(iso_date: str):
     """Fetch TPEx (OTC) 3-institutional-investor net buy/sell for a given YYYY-MM-DD date."""
     slash_date = iso_date.replace("-", "/")
     url = f"https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date={slash_date}&response=json"
-    data = _http_get_json(url, timeout=18, retries=1)
+    data = _http_get_json(url, timeout=8, retries=0)
     if str(data.get("stat") or "").lower() != "ok":
         return []
     tables = data.get("tables") or []
@@ -504,7 +564,7 @@ def sync_recent_tpex_3insti(target_dates: list):
     if not missing:
         return 0
     fetched = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(3, len(missing))) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(missing))) as pool:
         future_map = {pool.submit(fetch_tpex_3insti_for_date, d): d for d in missing}
         for fut in concurrent.futures.as_completed(future_map):
             d = future_map[fut]
@@ -514,28 +574,75 @@ def sync_recent_tpex_3insti(target_dates: list):
                     db.save_t86_day(d, recs)
                     done_dates.add(d)
                     fetched += 1
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"[TPEx 3insti {d} warning] {e}", flush=True)
     # Keep only recent 15 tracked dates
     db.set_meta("tpex_inst_dates", sorted(done_dates)[-15:])
     return fetched
 
 
+def fetch_finmind_otc_catalog(price_date: str):
+    """Fallback catalog of OTC stocks/ETFs from FinMind TaiwanStockInfo if TPEx is unreachable."""
+    url = "https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockInfo"
+    res = _http_get_json(url, timeout=10, retries=0)
+    out = {}
+    for r in res.get("data") or []:
+        if str(r.get("type") or "").lower() != "tpex":
+            continue
+        code = str(r.get("stock_id") or "").strip().upper()
+        name = str(r.get("stock_name") or "").strip()
+        if not code or not name:
+            continue
+        is_etf = code.startswith("00")
+        is_normal = (len(code) == 4 and code.isdigit() and not is_etf)
+        if not (is_etf or is_normal):
+            continue
+        out[code] = {
+            "code": code,
+            "name": name,
+            "market": "TPEx",
+            "is_etf": is_etf,
+            "close_price": None,
+            "open_price": None,
+            "high_price": None,
+            "low_price": None,
+            "change_val": None,
+            "change_pct": None,
+            "volume_shares": None,
+            "trade_value": None,
+            "pe_ratio": None,
+            "dividend_yield": None,
+            "pb_ratio": None,
+            "financial_period": None,
+            "price_date": price_date,
+            "valuation_date": None,
+        }
+    return out
+
+
 def sync_all_market_data():
     """Full daily post-market sync: TWSE + TPEx closing quotes, valuation, recent 3-insti, and watchlist enrichment."""
     started = datetime.now(TW_TZ)
+    t0 = time.time()
     taiex, stocks, raw_date = fetch_twse_mi_index()
-    time.sleep(0.35)
+    t_mi = time.time() - t0
+    time.sleep(0.25)
     val_date, bwibbu = fetch_twse_bwibbu()
-    time.sleep(0.35)
+    t_bw = time.time() - t0
+    time.sleep(0.25)
     fetched_t86_days = sync_recent_t86(raw_date, target_days=6)
+    t_t86 = time.time() - t0
 
     # Fetch TPEx (OTC) quotes, P/E-Yield, and matching 6 trading days of 3-institutional investors
     tpex_date = None
     tpex_count = 0
     try:
-        tpex_date, tpex_stocks = fetch_tpex_quotes()
-        _tpex_val_date, tpex_pe = fetch_tpex_pe()
+        tpex_date, tpex_stocks = fetch_tpex_quotes(target_iso_date=taiex.get("date"))
+        tpex_pe = {}
+        try:
+            _tpex_val_date, tpex_pe = fetch_tpex_pe()
+        except Exception as e:
+            print(f"[TPEx PE warning] {e}", flush=True)
         for code, s in tpex_stocks.items():
             if code in stocks:
                 continue  # Never overwrite TWSE if any anomaly
@@ -548,12 +655,26 @@ def sync_all_market_data():
             stocks[code] = s
         tpex_count = len(tpex_stocks)
     except Exception as e:
-        print(f"[TPEx sync warning] {e}", flush=True)
+        print(f"[TPEx quotes warning] {e}", flush=True)
 
-    # Sync TPEx 3-institutional investors for the latest 6 cached TWSE trading dates
+    # Fallback: if TPEx quotes couldn't be reached, populate OTC codes/names from FinMind
+    if tpex_count == 0:
+        try:
+            fm_otc = fetch_finmind_otc_catalog(taiex.get("date"))
+            for code, s in fm_otc.items():
+                if code not in stocks:
+                    stocks[code] = s
+            tpex_count = len(fm_otc)
+            print(f"[TPEx fallback] Loaded {tpex_count} OTC symbols from FinMind", flush=True)
+        except Exception as e:
+            print(f"[TPEx FinMind fallback warning] {e}", flush=True)
+
+    # Sync TPEx 3-institutional investors for the latest 6 cached TWSE trading dates (only if TPEx quotes succeeded)
     cached_t86_dates = db.get_cached_t86_dates()[:6]
-    if cached_t86_dates:
+    if cached_t86_dates and tpex_date:
         sync_recent_tpex_3insti(cached_t86_dates)
+    t_tpex = time.time() - t0
+    print(f"[Sync timing] mi={t_mi:.1f}s bw={t_bw:.1f}s t86={t_t86:.1f}s tpex={t_tpex:.1f}s tpex_cnt={tpex_count}", flush=True)
 
     inst_latest_date, t86_dates_5d, foreign_stats = db.compute_foreign_stats()
 
