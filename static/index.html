@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>台股選股小幫手｜公開資料整理研究工具</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">台</div>
+          <div>
+            <div class="brand-title-row">
+              <h1>台股選股小幫手</h1>
+              <span class="scope-badge">僅整理資料・不給買賣建議</span>
+            </div>
+            <p class="brand-sub">公開市場資料研究工作台・不下單・不連結券商帳戶</p>
+          </div>
+        </div>
+
+        <div class="sync-box">
+          <div class="sync-meta">
+            <div class="sync-line">
+              <span class="status-dot" id="sync-dot"></span>
+              <span id="sync-status-text">連線載入中…</span>
+            </div>
+            <div class="sync-schedule" id="sync-schedule-text">
+              每個交易日 15:00 盤後自動更新
+            </div>
+          </div>
+          <button type="button" class="btn btn-outline btn-sm" id="btn-manual-sync">
+            <span class="btn-icon" aria-hidden="true">↻</span>
+            <span>立即更新</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="main-container">
+      <!-- Syncing Banner (shown during initial bootstrap sync) -->
+      <div class="info-banner hidden" id="sync-banner" role="status">
+        <span class="spinner"></span>
+        <span id="sync-banner-text">正在從臺灣證券交易所同步最新盤後資料（收盤行情、本益比殖利率、近 5 日三大法人），約需數秒…</span>
+      </div>
+
+      <!-- Today's Market Index Summary Card (Always visible on open) -->
+      <section class="card market-card" aria-label="今日大盤收盤漲跌">
+        <div class="market-grid">
+          <div class="market-primary">
+            <div class="market-label-row">
+              <span class="section-eyebrow">今日大盤收盤</span>
+              <span class="market-name">發行量加權股價指數 (TAIEX)</span>
+            </div>
+            <div class="market-price-row">
+              <span class="market-index-value num" id="taiex-close">—</span>
+              <div class="market-change-pill neutral" id="taiex-change-pill">
+                <span class="num" id="taiex-change-val">—</span>
+                <span class="num" id="taiex-change-pct">(--%)</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="market-stats">
+            <div class="mini-stat">
+              <span class="mini-stat-label">大盤成交金額</span>
+              <span class="mini-stat-value num" id="taiex-value">—</span>
+            </div>
+            <div class="mini-stat">
+              <span class="mini-stat-label">上市股票漲跌家數</span>
+              <div class="breadth-values num" id="taiex-breadth">—</div>
+              <div class="breadth-bar" id="taiex-breadth-bar" aria-hidden="true">
+                <span class="bar-up" style="width: 33%"></span>
+                <span class="bar-flat" style="width: 34%"></span>
+                <span class="bar-down" style="width: 33%"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="source-bar">
+          <span id="taiex-meta-date">資料日期：—</span>
+          <span class="source-sep">｜</span>
+          <span id="taiex-meta-source">資料來源：臺灣證券交易所 (MI_INDEX)</span>
+        </div>
+      </section>
+
+      <!-- Three-Section Navigation Tabs -->
+      <nav class="tabs-nav" role="tablist" aria-label="主要功能區">
+        <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="watchlist" id="tab-watchlist">
+          <span>自選股</span>
+          <span class="tab-count num" id="watchlist-count">5</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="analysis" id="tab-analysis">
+          <span>個股分析</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="screener" id="tab-screener">
+          <span>選股篩選</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="dividends" id="tab-dividends">
+          <span>配息行事曆</span>
+          <span class="tab-count num" id="dividends-count">0</span>
+        </button>
+      </nav>
+
+      <!-- SECTION 3 / HOME: WATCHLIST -->
+      <section class="tab-panel active" id="panel-watchlist" role="tabpanel" aria-labelledby="tab-watchlist">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>我的自選股</h2>
+              <p class="card-desc">點擊股票名稱可直接查看近半年 K 線、三大法人與白話現況；點欄位標題可排序。</p>
+            </div>
+            <div class="watchlist-controls">
+              <div class="autocomplete-wrap">
+                <input
+                  type="text"
+                  id="watchlist-add-input"
+                  class="text-input"
+                  placeholder="輸入股號或名稱加入，如 2308 或 台達電"
+                  autocomplete="off"
+                />
+                <div class="autocomplete-menu hidden" id="watchlist-autocomplete"></div>
+              </div>
+              <button type="button" class="btn btn-primary" id="btn-watchlist-add">＋ 加入自選</button>
+              <button type="button" class="btn btn-ghost" id="btn-watchlist-reset" title="恢復預設 5 檔：2330、2317、2454、0050、0056">恢復預設 5 檔</button>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table" id="watchlist-table">
+              <thead>
+                <tr>
+                  <th class="sortable" data-sort="code">股號 / 名稱 <span class="sort-ind"></span></th>
+                  <th class="num sortable" data-sort="close_price">收盤價 <span class="sort-ind"></span></th>
+                  <th class="num sortable" data-sort="change_pct">漲跌幅 <span class="sort-ind"></span></th>
+                  <th class="num sortable" data-sort="pe_ratio">本益比 <span class="sort-ind"></span></th>
+                  <th class="num sortable" data-sort="dividend_yield">殖利率 <span class="sort-ind"></span></th>
+                  <th class="num sortable" data-sort="foreign_5d_shares">外資近 5 天買賣超 (張) <span class="sort-ind"></span></th>
+                  <th class="actions-col">操作</th>
+                </tr>
+              </thead>
+              <tbody id="watchlist-tbody">
+                <tr>
+                  <td colspan="7" class="empty-cell">載入自選股資料中…</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="source-bar">
+            <span id="watchlist-meta-date">資料日期：—</span>
+            <span class="source-sep">｜</span>
+            <span id="watchlist-meta-source">資料來源：臺灣證券交易所 (MI_INDEX / BWIBBU_d / T86)，ETF 殖利率採 FinMind 近一年除息推估</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 1: STOCK ANALYSIS -->
+      <section class="tab-panel" id="panel-analysis" role="tabpanel" aria-labelledby="tab-analysis">
+        <div class="card analysis-search-card">
+          <div class="analysis-search-row">
+            <div class="autocomplete-wrap search-lg">
+              <input
+                type="text"
+                id="analysis-search-input"
+                class="text-input"
+                placeholder="輸入上市股號或名稱分析，例如 2330、台積電、0050、鴻海…"
+                autocomplete="off"
+              />
+              <div class="autocomplete-menu hidden" id="analysis-autocomplete"></div>
+            </div>
+            <button type="button" class="btn btn-primary" id="btn-analysis-search">查詢個股</button>
+          </div>
+          <div class="quick-chips" id="analysis-quick-chips"></div>
+        </div>
+
+        <div id="analysis-loading" class="card loading-card hidden">
+          <span class="spinner"></span>
+          <span>正在整理近半年 K 線、三大法人近 20 日與財報 EPS 資料…</span>
+        </div>
+
+        <div id="analysis-error" class="card error-card hidden"></div>
+
+        <div id="analysis-content" class="analysis-stack hidden">
+          <!-- Stock Header + Key Valuation Metrics -->
+          <div class="card">
+            <div class="stock-hero">
+              <div>
+                <div class="stock-title-row">
+                  <h2 id="detail-name">—</h2>
+                  <span class="code-pill num" id="detail-code">—</span>
+                  <span class="tag-pill hidden" id="detail-etf-badge">上市 ETF</span>
+                </div>
+                <div class="stock-price-row">
+                  <span class="stock-close-big num" id="detail-close">—</span>
+                  <span class="stock-change-text num" id="detail-change">—</span>
+                </div>
+              </div>
+              <div class="stock-hero-actions">
+                <button type="button" class="btn btn-outline" id="btn-detail-watchlist">＋ 加入自選股</button>
+              </div>
+            </div>
+
+            <div class="kpi-grid">
+              <div class="kpi-box">
+                <span class="kpi-label">本益比 (P/E)</span>
+                <span class="kpi-value num" id="detail-pe">—</span>
+                <span class="kpi-sub" id="detail-pe-sub">倍</span>
+              </div>
+              <div class="kpi-box">
+                <span class="kpi-label">殖利率</span>
+                <span class="kpi-value num" id="detail-yield">—</span>
+                <span class="kpi-sub" id="detail-yield-sub">%</span>
+              </div>
+              <div class="kpi-box">
+                <span class="kpi-label">股價淨值比 (P/B)</span>
+                <span class="kpi-value num" id="detail-pb">—</span>
+                <span class="kpi-sub">倍</span>
+              </div>
+              <div class="kpi-box">
+                <span class="kpi-label" id="detail-eps-label">近四季累計 EPS</span>
+                <span class="kpi-value num" id="detail-eps-sum">—</span>
+                <span class="kpi-sub" id="detail-eps-sub">元</span>
+              </div>
+            </div>
+
+            <!-- 4-Quarter EPS / ETF Dividend Strip -->
+            <div class="eps-section" id="detail-eps-section">
+              <div class="sub-header">
+                <h3 id="detail-eps-title">近四季單季 EPS（元）</h3>
+                <span class="sub-hint" id="detail-eps-source">來源：FinMind 財務報表</span>
+              </div>
+              <div class="eps-cards" id="detail-eps-cards"></div>
+            </div>
+          </div>
+
+          <!-- 6-Month K-Line + MA20 + MA60 Chart -->
+          <div class="card">
+            <div class="chart-header">
+              <div>
+                <h3>近半年日 K 線與均線（MA20 / MA60）</h3>
+                <p class="card-desc">紅 K 表收盤 ≥ 開盤，綠 K 表收盤 &lt; 開盤；移動滑鼠可檢視各交易日數值。</p>
+              </div>
+              <div class="chart-legend">
+                <span class="legend-item"><i class="swatch swatch-up"></i>紅 K</span>
+                <span class="legend-item"><i class="swatch swatch-down"></i>綠 K</span>
+                <span class="legend-item"><i class="swatch swatch-ma20"></i>20 日均線</span>
+                <span class="legend-item"><i class="swatch swatch-ma60"></i>60 日均線</span>
+              </div>
+            </div>
+            <div class="ohlc-readout num" id="kline-readout">
+              滑鼠移至圖表上可檢視當日開盤、最高、最低、收盤、成交量與均線
+            </div>
+            <div class="canvas-box kline-box">
+              <canvas id="kline-canvas"></canvas>
+            </div>
+          </div>
+
+          <!-- 20-Day Three Institutional Investors Chart -->
+          <div class="card">
+            <div class="chart-header">
+              <div>
+                <h3>三大法人近 20 個交易日買賣超（單位：張）</h3>
+                <p class="card-desc">正值（紅）為買超、負值（綠）為賣超；可切換檢視合計或外資／投信／自營商分項。</p>
+              </div>
+              <div class="segmented" id="inst-mode-toggle">
+                <button type="button" class="seg-btn active" data-mode="grouped">分項（外資／投信／自營商）</button>
+                <button type="button" class="seg-btn" data-mode="total">三大法人合計</button>
+              </div>
+            </div>
+
+            <div class="inst-summary-strip" id="inst-summary-strip"></div>
+
+            <div class="ohlc-readout num" id="inst-readout">
+              滑鼠移至長條圖可檢視當日外資、投信、自營商與合計買賣超張數
+            </div>
+            <div class="canvas-box inst-box">
+              <canvas id="inst-canvas"></canvas>
+            </div>
+
+            <details class="inst-details">
+              <summary>展開近 20 日三大法人買賣超明細表</summary>
+              <div class="table-wrap compact-table-wrap">
+                <table class="data-table compact-table">
+                  <thead>
+                    <tr>
+                      <th>日期</th>
+                      <th class="num">外資 (張)</th>
+                      <th class="num">投信 (張)</th>
+                      <th class="num">自營商 (張)</th>
+                      <th class="num">三大法人合計 (張)</th>
+                    </tr>
+                  </thead>
+                  <tbody id="inst-detail-tbody"></tbody>
+                </table>
+              </div>
+            </details>
+          </div>
+
+          <!-- Plain-Language 3-Sentence Summary -->
+          <div class="card summary-card">
+            <div class="card-header compact-header">
+              <div>
+                <h3>白話三句看這檔股票現在的狀況</h3>
+                <p class="card-desc">依公開數據客觀整理目前價格位置、法人動向與估值獲利，不包含任何買賣建議。</p>
+              </div>
+            </div>
+            <ol class="plain-summary-list" id="detail-plain-summary"></ol>
+            <div class="source-bar">
+              <span id="detail-meta-date">資料日期：—</span>
+              <span class="source-sep">｜</span>
+              <span id="detail-meta-source">資料來源：臺灣證券交易所 &amp; FinMind 公開資料</span>
+            </div>
+          </div>
+
+          <!-- Strategy Backtest (1-Year MA5/MA20 vs Buy & Hold) -->
+          <div class="card backtest-card" id="detail-backtest-card">
+            <div class="card-header compact-header">
+              <div>
+                <h3>策略回測</h3>
+                <p class="card-desc">規則：5 日均線在 20 日均線之上即持有，跌破則空手（以前一日收盤均線為準），與一直抱著不動比較近一年表現。</p>
+              </div>
+            </div>
+            <div class="backtest-body" id="detail-backtest-body"></div>
+            <div class="backtest-disclaimer" id="detail-backtest-disclaimer">
+              ※ 未計入手續費與證券交易稅，亦未含除權息還原調整；過去績效不代表未來表現，僅供歷史資料研究參考，非買賣建議。
+            </div>
+            <div class="source-bar">
+              <span id="detail-backtest-date">回測區間：—</span>
+              <span class="source-sep">｜</span>
+              <span id="detail-backtest-source">資料來源：—</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 2: STOCK SCREENER -->
+      <section class="tab-panel" id="panel-screener" role="tabpanel" aria-labelledby="tab-screener">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>上市股票條件篩選</h2>
+              <p class="card-desc">自訂殖利率、本益比、外資連續買超等條件，從全體上市股票篩出清單並點擊欄位排序。</p>
+            </div>
+          </div>
+
+          <!-- Preset Chips -->
+          <div class="preset-bar">
+            <span class="preset-label">常用範例條件：</span>
+            <button type="button" class="chip-btn" data-preset="example">殖利率 ≥ 4%・本益比 ≤ 15・外資連 3 天買超</button>
+            <button type="button" class="chip-btn" data-preset="high_yield">高殖利率（≥ 5%・本益比 ≤ 15）</button>
+            <button type="button" class="chip-btn" data-preset="foreign_momentum">外資連買人氣（連買 ≥ 3 天・量 ≥ 1,000 張）</button>
+            <button type="button" class="chip-btn" data-preset="low_pb">低股價淨值比（P/B ≤ 1.2・本益比 ≤ 12）</button>
+            <button type="button" class="chip-btn chip-clear" data-preset="clear">清空條件</button>
+          </div>
+
+          <!-- Filter Form -->
+          <form id="screener-form" class="filter-grid">
+            <label class="field">
+              <span>殖利率 ≥ (%)</span>
+              <input type="number" step="0.1" id="f-min-yield" placeholder="例：4" />
+            </label>
+            <label class="field">
+              <span>本益比 ≤ (倍)</span>
+              <input type="number" step="0.5" id="f-max-pe" placeholder="例：15" />
+            </label>
+            <label class="field">
+              <span>本益比 ≥ (倍)</span>
+              <input type="number" step="0.5" id="f-min-pe" placeholder="不限" />
+            </label>
+            <label class="field">
+              <span>股價淨值比 ≤</span>
+              <input type="number" step="0.1" id="f-max-pb" placeholder="例：1.5" />
+            </label>
+            <label class="field">
+              <span>外資連買 ≥ (天)</span>
+              <input type="number" step="1" min="0" max="10" id="f-foreign-consec" placeholder="例：3" />
+            </label>
+            <label class="field">
+              <span>外資近 5 日買超 ≥ (張)</span>
+              <input type="number" step="100" id="f-foreign-5d" placeholder="不限" />
+            </label>
+            <label class="field">
+              <span>收盤價最低 (元)</span>
+              <input type="number" step="1" id="f-min-price" placeholder="不限" />
+            </label>
+            <label class="field">
+              <span>收盤價最高 (元)</span>
+              <input type="number" step="1" id="f-max-price" placeholder="不限" />
+            </label>
+            <label class="field">
+              <span>成交量 ≥ (張)</span>
+              <input type="number" step="100" min="0" id="f-min-vol" placeholder="例：500" />
+            </label>
+
+            <div class="filter-actions">
+              <label class="checkbox-field">
+                <input type="checkbox" id="f-include-etf" />
+                <span>包含上市 ETF</span>
+              </label>
+              <button type="submit" class="btn btn-primary" id="btn-run-screener">開始篩選</button>
+            </div>
+          </form>
+
+          <div class="screener-result-bar">
+            <div id="screener-summary">尚未執行篩選</div>
+            <div class="result-hint">點擊欄位標題可切換由大到小／由小到大排序</div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table" id="screener-table">
+              <thead>
+                <tr>
+                  <th class="sortable" data-sort="code">股號 / 名稱 <span class="sort-ind"></span></th>
+                  <th class="num sortable" data-sort="close_price">收盤價 <span class="sort-ind"></span></th>
+                  <th class="num sortable" data-sort="change_pct">漲跌幅 <span class="sort-ind"></span></th>
+                  <th class="num sortable" data-sort="pe_ratio">本益比 <span class="sort-ind"></span></th>
+                  <th class="num sortable" data-sort="dividend_yield">殖利率 <span class="sort-ind"></span></th>
+                  <th class="num sortable" data-sort="pb_ratio">淨值比 <span class="sort-ind"></span></th>
+                  <th class="num sortable" data-sort="foreign_consec_buy">外資連買 <span class="sort-ind"></span></th>
+                  <th class="num sortable" data-sort="foreign_5d_shares">外資近 5 日 (張) <span class="sort-ind"></span></th>
+                  <th class="num sortable" data-sort="volume_shares">成交量 (張) <span class="sort-ind"></span></th>
+                  <th class="actions-col">操作</th>
+                </tr>
+              </thead>
+              <tbody id="screener-tbody">
+                <tr>
+                  <td colspan="10" class="empty-cell">設定條件或點選上方範例，即可篩選上市股票。</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="source-bar">
+            <span id="screener-meta-date">資料日期：—</span>
+            <span class="source-sep">｜</span>
+            <span id="screener-meta-source">資料來源：臺灣證券交易所 (MI_INDEX / BWIBBU_d / T86)</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 4: ETF DIVIDEND CALENDAR -->
+      <section class="tab-panel" id="panel-dividends" role="tabpanel" aria-labelledby="tab-dividends">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>自選股 ETF 配息行事曆</h2>
+              <p class="card-desc">整理自選股中所有上市 ETF 的下一次除息日、每單位配息金額與發放日；尚未公告項目顯示「待公告」。</p>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table" id="dividends-table">
+              <thead>
+                <tr>
+                  <th>ETF 代號 / 名稱</th>
+                  <th class="num">下一次除息日</th>
+                  <th class="num">每單位配息（元）</th>
+                  <th class="num">發放日</th>
+                  <th>公告狀態</th>
+                </tr>
+              </thead>
+              <tbody id="dividends-tbody">
+                <tr>
+                  <td colspan="5" class="empty-cell">載入 ETF 配息行事曆中…</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="source-bar">
+            <span id="dividends-meta-date">資料日期：—</span>
+            <span class="source-sep">｜</span>
+            <span id="dividends-meta-source">資料來源：臺灣證券交易所 (ETF 收益分配表 etfDiv / 除權除息預告表 TWT48U)</span>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Footer Disclaimer -->
+    <footer class="app-footer">
+      <div class="footer-inner">
+        <p>
+          <strong>台股選股小幫手</strong>｜本工具僅整理臺灣證券交易所與 FinMind 之公開市場資料，供個人研究參考使用。
+          <strong>不提供任何買賣建議、不代為下單、不連結任何券商帳戶。</strong>
+        </p>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Toast Notification -->
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/charts.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

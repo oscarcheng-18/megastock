@@ -1,0 +1,16 @@
+# Local SQLite database & WAL files
+*.db
+*.db-shm
+*.db-wal
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# macOS & editor files
+.DS_Store
+.vscode/
+.idea/
