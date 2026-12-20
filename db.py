@@ -47,6 +47,7 @@ def init_db():
                 CREATE TABLE IF NOT EXISTS stocks (
                     code TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
+                    market TEXT NOT NULL DEFAULT 'TWSE',
                     is_etf INTEGER NOT NULL DEFAULT 0,
                     close_price REAL,
                     open_price REAL,
@@ -100,6 +101,8 @@ def init_db():
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(stocks)").fetchall()}
             if "ma60" not in cols:
                 conn.execute("ALTER TABLE stocks ADD COLUMN ma60 REAL")
+            if "market" not in cols:
+                conn.execute("ALTER TABLE stocks ADD COLUMN market TEXT NOT NULL DEFAULT 'TWSE'")
 
             # Seed default watchlist only if table is empty and not initialized before
             initialized = conn.execute(
@@ -251,17 +254,18 @@ def save_stocks_snapshot(stock_rows: list):
             conn.executemany(
                 """
                 INSERT OR REPLACE INTO stocks (
-                    code, name, is_etf, close_price, open_price, high_price, low_price,
+                    code, name, market, is_etf, close_price, open_price, high_price, low_price,
                     change_val, change_pct, volume_shares, trade_value,
                     pe_ratio, dividend_yield, pb_ratio, financial_period,
                     foreign_5d_shares, foreign_consec_buy, foreign_consec_sell,
                     inst_latest_date, price_date, valuation_date, ma60, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     (
                         s["code"],
                         s["name"],
+                        s.get("market") or "TWSE",
                         1 if s.get("is_etf") else 0,
                         s.get("close_price"),
                         s.get("open_price"),
@@ -332,7 +336,7 @@ def get_stocks_by_codes(codes: list):
         try:
             rows = conn.execute(
                 f"""
-                SELECT code, name, is_etf, close_price, change_val, change_pct,
+                SELECT code, name, market, is_etf, close_price, change_val, change_pct,
                        volume_shares, pe_ratio, dividend_yield, pb_ratio,
                        foreign_5d_shares, foreign_consec_buy, foreign_consec_sell,
                        inst_latest_date, price_date, valuation_date, ma60
@@ -362,7 +366,7 @@ def get_watchlist_stocks():
             rows = conn.execute(
                 """
                 SELECT w.code, w.sort_order, w.added_at,
-                       s.name, s.is_etf, s.close_price, s.change_val, s.change_pct,
+                       s.name, s.market, s.is_etf, s.close_price, s.change_val, s.change_pct,
                        s.volume_shares, s.pe_ratio, s.dividend_yield, s.pb_ratio,
                        s.foreign_5d_shares, s.foreign_consec_buy, s.foreign_consec_sell,
                        s.inst_latest_date, s.price_date, s.valuation_date, s.ma60
@@ -382,9 +386,9 @@ def add_to_watchlist(code: str):
     with _db_lock:
         conn = get_conn()
         try:
-            stock = conn.execute("SELECT code, name FROM stocks WHERE code = ?", (code,)).fetchone()
+            stock = conn.execute("SELECT code, name, market FROM stocks WHERE code = ?", (code,)).fetchone()
             if not stock:
-                return None, "查無此上市股票代號"
+                return None, "查無此上市或上櫃股票代號"
             max_order = conn.execute("SELECT COALESCE(MAX(sort_order), -1) FROM watchlist").fetchone()[0]
             conn.execute(
                 "INSERT OR IGNORE INTO watchlist (code, sort_order, added_at) VALUES (?, ?, ?)",
@@ -432,9 +436,9 @@ def search_stocks(query: str, limit: int = 20):
             if not q:
                 rows = conn.execute(
                     """
-                    SELECT code, name, is_etf, close_price, change_pct, pe_ratio, dividend_yield
+                    SELECT code, name, market, is_etf, close_price, change_pct, pe_ratio, dividend_yield
                     FROM stocks
-                    WHERE code IN ('2330','2317','2454','0050','0056','2308','2881','2882','2412','2303')
+                    WHERE code IN ('2330','2317','2454','0050','0056','8069','3293','6488','5274','00679B')
                     ORDER BY code ASC
                     LIMIT ?
                     """,
@@ -446,7 +450,7 @@ def search_stocks(query: str, limit: int = 20):
             prefix = f"{q}%"
             rows = conn.execute(
                 """
-                SELECT code, name, is_etf, close_price, change_pct, pe_ratio, dividend_yield
+                SELECT code, name, market, is_etf, close_price, change_pct, pe_ratio, dividend_yield
                 FROM stocks
                 WHERE code LIKE ? OR name LIKE ?
                 ORDER BY
@@ -484,6 +488,11 @@ def screen_stocks(filters: dict, watchlist_codes=None):
     include_etf = bool(filters.get("include_etf", False))
     if not include_etf:
         where.append("is_etf = 0")
+
+    market = str(filters.get("market") or "ALL").strip()
+    if market in ("TWSE", "TPEx"):
+        where.append("market = ?")
+        params.append(market)
 
     def num_val(k):
         v = filters.get(k)
@@ -570,7 +579,7 @@ def screen_stocks(filters: dict, watchlist_codes=None):
 
     order_clause = f"CASE WHEN {sort_by} IS NULL THEN 1 ELSE 0 END, {sort_by} {sort_dir}, code ASC"
     sql = f"""
-        SELECT code, name, is_etf, close_price, change_val, change_pct,
+        SELECT code, name, market, is_etf, close_price, change_val, change_pct,
                volume_shares, pe_ratio, dividend_yield, pb_ratio,
                foreign_5d_shares, foreign_consec_buy, foreign_consec_sell,
                price_date, valuation_date, inst_latest_date
@@ -633,10 +642,16 @@ def save_stock_detail_cache(code: str, data_date: str, payload: dict):
             conn.close()
 
 
-def get_stock_count():
+def get_stock_count(market: str = "ALL"):
     with _db_lock:
         conn = get_conn()
         try:
+            if market in ("TWSE", "TPEx"):
+                total = conn.execute("SELECT COUNT(*) FROM stocks WHERE market = ?", (market,)).fetchone()[0]
+                non_etf = conn.execute(
+                    "SELECT COUNT(*) FROM stocks WHERE market = ? AND is_etf = 0", (market,)
+                ).fetchone()[0]
+                return total, non_etf
             total = conn.execute("SELECT COUNT(*) FROM stocks").fetchone()[0]
             non_etf = conn.execute("SELECT COUNT(*) FROM stocks WHERE is_etf = 0").fetchone()[0]
             return total, non_etf

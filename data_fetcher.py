@@ -195,6 +195,7 @@ def fetch_twse_mi_index():
                 stocks[code] = {
                     "code": code,
                     "name": name,
+                    "market": "TWSE",
                     "is_etf": is_etf,
                     "close_price": cl,
                     "open_price": op,
@@ -389,27 +390,184 @@ def ensure_watchlist_ma60(codes=None):
                     pass
 
 
+def fetch_tpex_quotes():
+    """Fetch TPEx (OTC) daily closing quotes (ordinary 4-digit stocks + 00* ETFs, excluding warrants)."""
+    url = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes"
+    rows = _http_get_json(url, timeout=22)
+    if not isinstance(rows, list):
+        raise RuntimeError("TPEx daily close quotes unexpected response")
+    stocks = {}
+    iso_date = None
+    for r in rows:
+        code = str(r.get("SecuritiesCompanyCode") or "").strip().upper()
+        name = str(r.get("CompanyName") or "").strip()
+        if not code or not name:
+            continue
+        is_etf = code.startswith("00")
+        is_normal_stock = (len(code) == 4 and code.isdigit() and not is_etf)
+        if not (is_etf or is_normal_stock):
+            continue
+        if iso_date is None and r.get("Date"):
+            iso_date = _fmt_twse_date(r.get("Date"))
+        cl = _parse_float(r.get("Close"))
+        op = _parse_float(r.get("Open"))
+        hi = _parse_float(r.get("High"))
+        lo = _parse_float(r.get("Low"))
+        chg = _parse_float(r.get("Change"))
+        vol = _parse_int(r.get("TradingShares"))
+        val = _parse_int(r.get("TransactionAmount"))
+        chg_pct = None
+        if cl is not None and chg is not None:
+            prev = cl - chg
+            if prev > 0:
+                chg_pct = round((chg / prev) * 100.0, 2)
+        stocks[code] = {
+            "code": code,
+            "name": name,
+            "market": "TPEx",
+            "is_etf": is_etf,
+            "close_price": cl,
+            "open_price": op,
+            "high_price": hi,
+            "low_price": lo,
+            "change_val": chg,
+            "change_pct": chg_pct,
+            "volume_shares": vol,
+            "trade_value": val,
+            "pe_ratio": None,
+            "dividend_yield": None,
+            "pb_ratio": None,
+            "financial_period": None,
+            "price_date": iso_date,
+            "valuation_date": None,
+        }
+    return iso_date, stocks
+
+
+def fetch_tpex_pe():
+    """Fetch TPEx (OTC) daily P/E, Dividend Yield, and P/B."""
+    url = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis"
+    rows = _http_get_json(url, timeout=20)
+    if not isinstance(rows, list):
+        raise RuntimeError("TPEx P/E analysis unexpected response")
+    iso_date = None
+    result = {}
+    for r in rows:
+        code = str(r.get("SecuritiesCompanyCode") or "").strip().upper()
+        if not code:
+            continue
+        if iso_date is None and r.get("Date"):
+            iso_date = _fmt_twse_date(r.get("Date"))
+        pe = _parse_float(r.get("PriceEarningRatio"))
+        dy = _parse_float(r.get("YieldRatio"))
+        pb = _parse_float(r.get("PriceBookRatio"))
+        result[code] = {
+            "pe_ratio": pe if (pe is not None and pe > 0) else None,
+            "dividend_yield": dy,
+            "pb_ratio": pb,
+            "financial_period": None,
+            "valuation_date": iso_date,
+        }
+    return iso_date, result
+
+
+def fetch_tpex_3insti_for_date(iso_date: str):
+    """Fetch TPEx (OTC) 3-institutional-investor net buy/sell for a given YYYY-MM-DD date."""
+    slash_date = iso_date.replace("-", "/")
+    url = f"https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date={slash_date}&response=json"
+    data = _http_get_json(url, timeout=18, retries=1)
+    if str(data.get("stat") or "").lower() != "ok":
+        return []
+    tables = data.get("tables") or []
+    rows = tables[0].get("data") if tables else []
+    records = []
+    for r in rows or []:
+        if not r or len(r) < 24:
+            continue
+        code = str(r[0]).strip().upper()
+        is_etf = code.startswith("00")
+        is_normal = (len(code) == 4 and code.isdigit() and not is_etf)
+        if not (is_etf or is_normal):
+            continue
+        foreign_net = _parse_int(r[10]) or 0
+        trust_net = _parse_int(r[13]) or 0
+        dealer_net = _parse_int(r[22]) or 0
+        total_net = _parse_int(r[23]) or (foreign_net + trust_net + dealer_net)
+        records.append((code, foreign_net, trust_net, dealer_net, total_net))
+    return records
+
+
+def sync_recent_tpex_3insti(target_dates: list):
+    """Ensure TPEx 3-insti records exist in t86_daily for each date in target_dates."""
+    done_dates = set(db.get_meta("tpex_inst_dates") or [])
+    missing = [d for d in target_dates if d and d not in done_dates]
+    if not missing:
+        return 0
+    fetched = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(3, len(missing))) as pool:
+        future_map = {pool.submit(fetch_tpex_3insti_for_date, d): d for d in missing}
+        for fut in concurrent.futures.as_completed(future_map):
+            d = future_map[fut]
+            try:
+                recs = fut.result()
+                if recs:
+                    db.save_t86_day(d, recs)
+                    done_dates.add(d)
+                    fetched += 1
+            except Exception:
+                pass
+    # Keep only recent 15 tracked dates
+    db.set_meta("tpex_inst_dates", sorted(done_dates)[-15:])
+    return fetched
+
+
 def sync_all_market_data():
-    """Full daily post-market sync: MI_INDEX + BWIBBU_d + recent T86 + watchlist ETF yield."""
+    """Full daily post-market sync: TWSE + TPEx closing quotes, valuation, recent 3-insti, and watchlist enrichment."""
     started = datetime.now(TW_TZ)
     taiex, stocks, raw_date = fetch_twse_mi_index()
-    time.sleep(0.4)
+    time.sleep(0.35)
     val_date, bwibbu = fetch_twse_bwibbu()
-    time.sleep(0.4)
+    time.sleep(0.35)
     fetched_t86_days = sync_recent_t86(raw_date, target_days=6)
+
+    # Fetch TPEx (OTC) quotes, P/E-Yield, and matching 6 trading days of 3-institutional investors
+    tpex_date = None
+    tpex_count = 0
+    try:
+        tpex_date, tpex_stocks = fetch_tpex_quotes()
+        _tpex_val_date, tpex_pe = fetch_tpex_pe()
+        for code, s in tpex_stocks.items():
+            if code in stocks:
+                continue  # Never overwrite TWSE if any anomaly
+            pe_row = tpex_pe.get(code)
+            if pe_row:
+                s["pe_ratio"] = pe_row["pe_ratio"]
+                s["dividend_yield"] = pe_row["dividend_yield"]
+                s["pb_ratio"] = pe_row["pb_ratio"]
+                s["valuation_date"] = pe_row["valuation_date"]
+            stocks[code] = s
+        tpex_count = len(tpex_stocks)
+    except Exception as e:
+        print(f"[TPEx sync warning] {e}", flush=True)
+
+    # Sync TPEx 3-institutional investors for the latest 6 cached TWSE trading dates
+    cached_t86_dates = db.get_cached_t86_dates()[:6]
+    if cached_t86_dates:
+        sync_recent_tpex_3insti(cached_t86_dates)
 
     inst_latest_date, t86_dates_5d, foreign_stats = db.compute_foreign_stats()
 
-    # Merge valuation + foreign institutional 5-day stats
+    # Merge TWSE valuation + TWSE/TPEx foreign institutional 5-day stats
     for code, s in stocks.items():
-        bw = bwibbu.get(code)
-        if bw:
-            if bw["pe_ratio"] is not None:
-                s["pe_ratio"] = bw["pe_ratio"]
-            s["dividend_yield"] = bw["dividend_yield"]
-            s["pb_ratio"] = bw["pb_ratio"]
-            s["financial_period"] = bw["financial_period"]
-            s["valuation_date"] = bw["valuation_date"]
+        if s.get("market") == "TWSE":
+            bw = bwibbu.get(code)
+            if bw:
+                if bw["pe_ratio"] is not None:
+                    s["pe_ratio"] = bw["pe_ratio"]
+                s["dividend_yield"] = bw["dividend_yield"]
+                s["pb_ratio"] = bw["pb_ratio"]
+                s["financial_period"] = bw["financial_period"]
+                s["valuation_date"] = bw["valuation_date"]
 
         fs = foreign_stats.get(code)
         if fs:
@@ -444,16 +602,18 @@ def sync_all_market_data():
     sync_info = {
         "last_sync_at": datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S"),
         "market_date": taiex["date"],
+        "tpex_date": tpex_date or taiex["date"],
         "valuation_date": val_date,
         "inst_latest_date": inst_latest_date,
         "inst_dates_5d": list(reversed(t86_dates_5d)),
         "stock_count": len(stocks),
+        "tpex_count": tpex_count,
         "fetched_t86_days": fetched_t86_days,
         "duration_sec": round((datetime.now(TW_TZ) - started).total_seconds(), 2),
         "sources": {
-            "market": "臺灣證券交易所 (MI_INDEX)",
-            "valuation": "臺灣證券交易所 (BWIBBU_d)",
-            "institutional": "臺灣證券交易所 (T86 三大法人買賣超)",
+            "market": "臺灣證券交易所 (MI_INDEX) / 證券櫃檯買賣中心 (TPEx)",
+            "valuation": "臺灣證券交易所 (BWIBBU_d) / 證券櫃檯買賣中心 (TPEx)",
+            "institutional": "臺灣證券交易所 (T86) / 證券櫃檯買賣中心 (三大法人)",
             "history": "FinMind 公開資料 API",
         },
     }
@@ -632,10 +792,41 @@ def fetch_twse_stock_day_history(code: str, months: int = 14):
     return [{"date": d, "close": by_date[d]} for d in sorted(by_date.keys())]
 
 
-def compute_ma_backtest(code: str, finmind_rows: list = None):
+def fetch_tpex_stock_day_history(code: str, months: int = 14):
+    """Fallback for OTC stocks: fetch daily closing prices from TPEx tradingStock month by month."""
+    today = datetime.now(TW_TZ).date()
+    year, month = today.year, today.month
+    by_date = {}
+    for i in range(months):
+        ym = f"{year:04d}/{month:02d}/01"
+        url = f"https://www.tpex.org.tw/www/zh-tw/afterTrading/tradingStock?date={ym}&code={urllib.parse.quote(code)}&response=json"
+        try:
+            res = _http_get_json(url, timeout=15, retries=1)
+            if str(res.get("stat") or "").lower() == "ok":
+                tables = res.get("tables") or []
+                rows = tables[0].get("data") if tables else []
+                for r in rows or []:
+                    if not r or len(r) < 7:
+                        continue
+                    iso = _parse_roc_slash_date(r[0])
+                    cl = _parse_float(r[6])
+                    if iso and cl is not None and cl > 0:
+                        by_date[iso] = cl
+        except Exception:
+            pass
+        if i < months - 1:
+            time.sleep(0.2)
+        month -= 1
+        if month == 0:
+            month = 12
+            year -= 1
+    return [{"date": d, "close": by_date[d]} for d in sorted(by_date.keys())]
+
+
+def compute_ma_backtest(code: str, finmind_rows: list = None, market: str = "TWSE"):
     """1-year backtest: hold when MA5 > MA20 (prior close), cash otherwise, vs Buy & Hold.
 
-    Uses FinMind daily closes first; falls back to TWSE STOCK_DAY if FinMind data is unavailable.
+    Uses FinMind daily closes first; falls back to TWSE STOCK_DAY / TPEx tradingStock if FinMind is unavailable.
     """
     today = datetime.now(TW_TZ).date()
     one_year_cutoff = (today - timedelta(days=365)).strftime("%Y-%m-%d")
@@ -680,10 +871,15 @@ def compute_ma_backtest(code: str, finmind_rows: list = None):
             has_enough_finmind = False
 
     if not has_enough_finmind:
-        twse_series = fetch_twse_stock_day_history(code, months=14)
-        if len(twse_series) >= 25:
-            series = twse_series
-            source_label = "臺灣證券交易所 (STOCK_DAY 個股日成交資訊)"
+        if market == "TPEx":
+            exch_series = fetch_tpex_stock_day_history(code, months=14)
+            fallback_src = "證券櫃檯買賣中心 (TPEx 個股日成交資訊)"
+        else:
+            exch_series = fetch_twse_stock_day_history(code, months=14)
+            fallback_src = "臺灣證券交易所 (STOCK_DAY 個股日成交資訊)"
+        if len(exch_series) >= 25:
+            series = exch_series
+            source_label = fallback_src
             used_fallback = True
 
     if len(series) < 25:
@@ -788,7 +984,7 @@ def fetch_stock_detail(code: str, force_refresh: bool = False):
     code = code.strip().upper()
     basic = db.get_stock_basic(code)
     if not basic:
-        return None, f"找不到上市股票代號「{code}」"
+        return None, f"找不到上市或上櫃股票代號「{code}」"
 
     expected_date = basic.get("price_date") or ""
     if not force_refresh:
@@ -952,7 +1148,7 @@ def fetch_stock_detail(code: str, force_refresh: bool = False):
     }
 
     plain_summary = _build_plain_summary(basic, candles_6m, inst_20d, eps_4q, etf_dividends)
-    backtest = compute_ma_backtest(code, finmind_rows=raw_prices)
+    backtest = compute_ma_backtest(code, finmind_rows=raw_prices, market=basic.get("market") or "TWSE")
 
     latest_candle_date = candles_6m[-1]["date"] if candles_6m else basic.get("price_date")
     latest_inst_date = inst_20d[-1]["date"] if inst_20d else basic.get("inst_latest_date")
@@ -976,7 +1172,15 @@ def fetch_stock_detail(code: str, force_refresh: bool = False):
             "sources": {
                 "candles": "FinMind (TaiwanStockPrice)",
                 "inst": "FinMind (TaiwanStockInstitutionalInvestorsBuySell)",
-                "valuation": "臺灣證券交易所 (BWIBBU_d)" if not basic.get("is_etf") else "FinMind (近一年除息推估)",
+                "valuation": (
+                    "FinMind (近一年除息推估)"
+                    if basic.get("is_etf")
+                    else (
+                        "證券櫃檯買賣中心 (TPEx 本益比殖利率)"
+                        if basic.get("market") == "TPEx"
+                        else "臺灣證券交易所 (BWIBBU_d)"
+                    )
+                ),
                 "eps": "FinMind (TaiwanStockFinancialStatements)" if not basic.get("is_etf") else "FinMind (TaiwanStockDividendResult)",
             },
         },
@@ -1062,6 +1266,27 @@ def _fetch_twse_etf_div_tables(force: bool = False):
     except Exception:
         pass
 
+    # 3. TPEx 上櫃除權除息預告表 (tpex_exright_prepost): cover OTC ETFs
+    try:
+        tpex_ex = _http_get_json("https://www.tpex.org.tw/openapi/v1/tpex_exright_prepost", timeout=18, retries=1)
+        if isinstance(tpex_ex, list) and tpex_ex:
+            sources_used.append("證券櫃檯買賣中心 (TPEx 除權除息預告表)")
+        for r in tpex_ex if isinstance(tpex_ex, list) else []:
+            code = str(r.get("SecuritiesCompanyCode") or "").strip().upper()
+            if not code.startswith("00"):
+                continue
+            ex_date = _fmt_twse_date(r.get("ExRrightsExDividendDate") or "")
+            amt = _parse_float(r.get("CashDividend"))
+            if not ex_date:
+                continue
+            key = (code, ex_date)
+            cur = by_code_ex.get(key) or {"code": code, "ex_date": ex_date, "payout": None, "payment_date": None}
+            if cur["payout"] is None and amt is not None and amt > 0:
+                cur["payout"] = amt
+            by_code_ex[key] = cur
+    except Exception:
+        pass
+
     grouped = {}
     for rec in by_code_ex.values():
         grouped.setdefault(rec["code"], []).append(rec)
@@ -1119,10 +1344,20 @@ def fetch_etf_dividend_calendar(watchlist_etfs: list, force: bool = False):
         name = w.get("name") or code
         recs = list(twse_grouped.get(code) or [])
 
-        if not recs:
+        if not recs or (w.get("market") == "TPEx" and not any(r.get("payment_date") for r in recs)):
             fm_recs = _fetch_finmind_etf_dividends(code)
             if fm_recs:
-                recs = fm_recs
+                merged = {r["ex_date"]: dict(r) for r in recs}
+                for fr in fm_recs:
+                    cur = merged.get(fr["ex_date"])
+                    if not cur:
+                        merged[fr["ex_date"]] = dict(fr)
+                    else:
+                        if cur.get("payout") is None and fr.get("payout") is not None:
+                            cur["payout"] = fr["payout"]
+                        if not cur.get("payment_date") and fr.get("payment_date"):
+                            cur["payment_date"] = fr["payment_date"]
+                recs = sorted(merged.values(), key=lambda x: x["ex_date"])
                 used_finmind = True
 
         upcoming = [
@@ -1152,6 +1387,7 @@ def fetch_etf_dividend_calendar(watchlist_etfs: list, force: bool = False):
             {
                 "code": code,
                 "name": name,
+                "market": w.get("market") or "TWSE",
                 "close_price": w.get("close_price"),
                 "next_ex_date": next_ex,
                 "payout_per_unit": next_payout,

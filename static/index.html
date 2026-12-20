@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>台股選股小幫手｜公開資料整理研究工具</title>
+  <title>台股選股小幫手 (歡迎兆豐銀股票台使用)｜公開資料整理研究工具</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -18,7 +18,7 @@
           <div class="brand-mark" aria-hidden="true">台</div>
           <div>
             <div class="brand-title-row">
-              <h1>台股選股小幫手</h1>
+              <h1>台股選股小幫手 (歡迎兆豐銀股票台使用)</h1>
               <span class="scope-badge">僅整理資料・不給買賣建議</span>
             </div>
             <p class="brand-sub">公開市場資料研究工作台・不下單・不連結券商帳戶</p>
@@ -157,7 +157,7 @@
           <div class="source-bar">
             <span id="watchlist-meta-date">資料日期：—</span>
             <span class="source-sep">｜</span>
-            <span id="watchlist-meta-source">資料來源：臺灣證券交易所 (MI_INDEX / BWIBBU_d / T86)，ETF 殖利率採 FinMind 近一年除息推估</span>
+            <span id="watchlist-meta-source">資料來源：臺灣證券交易所 (MI_INDEX / BWIBBU_d / T86) &amp; 證券櫃檯買賣中心 (TPEx)，ETF 殖利率採 FinMind 近一年除息推估</span>
           </div>
         </div>
       </section>
@@ -171,7 +171,7 @@
                 type="text"
                 id="analysis-search-input"
                 class="text-input"
-                placeholder="輸入上市股號或名稱分析，例如 2330、台積電、0050、鴻海…"
+                placeholder="輸入上市／上櫃股號或名稱分析，例如 2330、台積電、8069、元太、0050…"
                 autocomplete="off"
               />
               <div class="autocomplete-menu hidden" id="analysis-autocomplete"></div>
@@ -196,7 +196,8 @@
                 <div class="stock-title-row">
                   <h2 id="detail-name">—</h2>
                   <span class="code-pill num" id="detail-code">—</span>
-                  <span class="tag-pill hidden" id="detail-etf-badge">上市 ETF</span>
+                  <span class="mini-badge otc hidden" id="detail-otc-badge">上櫃</span>
+                  <span class="tag-pill hidden" id="detail-etf-badge">ETF</span>
                 </div>
                 <div class="stock-price-row">
                   <span class="stock-close-big num" id="detail-close">—</span>
@@ -346,8 +347,8 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>上市股票條件篩選</h2>
-              <p class="card-desc">自訂殖利率、本益比、外資連續買超等條件，從全體上市股票篩出清單並點擊欄位排序。</p>
+              <h2>上市／上櫃股票條件篩選</h2>
+              <p class="card-desc">自訂殖利率、本益比、外資連續買超等條件，從上市與上櫃股票篩出清單並點擊欄位排序。</p>
             </div>
           </div>
 
@@ -399,11 +400,19 @@
               <span>成交量 ≥ (張)</span>
               <input type="number" step="100" min="0" id="f-min-vol" placeholder="例：500" />
             </label>
+            <label class="field">
+              <span>市場別</span>
+              <select id="f-market">
+                <option value="ALL">全部（上市＋上櫃）</option>
+                <option value="TWSE">僅上市 (TWSE)</option>
+                <option value="TPEx">僅上櫃 (TPEx)</option>
+              </select>
+            </label>
 
             <div class="filter-actions">
               <label class="checkbox-field">
                 <input type="checkbox" id="f-include-etf" />
-                <span>包含上市 ETF</span>
+                <span>包含上市／上櫃 ETF</span>
               </label>
               <button type="submit" class="btn btn-primary" id="btn-run-screener">開始篩選</button>
             </div>
@@ -452,7 +461,7 @@
           <div class="card-header">
             <div>
               <h2>自選股 ETF 配息行事曆</h2>
-              <p class="card-desc">整理自選股中所有上市 ETF 的下一次除息日、每單位配息金額與發放日；尚未公告項目顯示「待公告」。</p>
+              <p class="card-desc">整理自選股中所有上市／上櫃 ETF 的下一次除息日、每單位配息金額與發放日；尚未公告項目顯示「待公告」。</p>
             </div>
           </div>
 
@@ -488,7 +497,7 @@
     <footer class="app-footer">
       <div class="footer-inner">
         <p>
-          <strong>台股選股小幫手</strong>｜本工具僅整理臺灣證券交易所與 FinMind 之公開市場資料，供個人研究參考使用。
+          <strong>台股選股小幫手 (歡迎兆豐銀股票台使用)</strong>｜本工具僅整理臺灣證券交易所、證券櫃檯買賣中心與 FinMind 之公開市場資料，供個人研究參考使用。
           <strong>不提供任何買賣建議、不代為下單、不連結任何券商帳戶。</strong>
         </p>
       </div>

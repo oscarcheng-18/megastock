@@ -111,12 +111,13 @@ def ensure_fresh_market_data():
     """For serverless cold starts or post-15:00 trading days, sync synchronously if cache is empty or stale."""
     db.init_db()
     total_cnt, _ = db.get_stock_count()
+    tpex_cnt, _ = db.get_stock_count("TPEx")
     sync_info = db.get_meta("sync_info") or {}
     now = datetime.now(TW_TZ)
     today_str = now.strftime("%Y-%m-%d")
 
     needs_sync = False
-    if total_cnt == 0:
+    if total_cnt == 0 or tpex_cnt == 0:
         needs_sync = True
     elif now.weekday() < 5 and now.hour >= 15 and sync_info.get("market_date") != today_str:
         last_sync_at = sync_info.get("last_sync_at") or ""
@@ -268,10 +269,11 @@ class AppHandler(BaseHTTPRequestHandler):
                 ensure_fresh_market_data()
             filters = {k: v[0] for k, v in qs.items() if v}
             filters["include_etf"] = filters.get("include_etf") in ("1", "true", "True")
+            market_filter = filters.get("market") or "ALL"
             client_codes = self._get_client_watchlist_codes()
             items = db.screen_stocks(filters, watchlist_codes=client_codes)
             sync_info = db.get_meta("sync_info") or {}
-            total_cnt, listed_cnt = db.get_stock_count()
+            total_cnt, listed_cnt = db.get_stock_count(market_filter)
             self._send_json(
                 200,
                 {
@@ -283,7 +285,7 @@ class AppHandler(BaseHTTPRequestHandler):
                         "valuation_date": sync_info.get("valuation_date"),
                         "inst_latest_date": sync_info.get("inst_latest_date"),
                         "inst_dates_5d": sync_info.get("inst_dates_5d") or [],
-                        "source": "臺灣證券交易所 (MI_INDEX / BWIBBU_d / T86)",
+                        "source": "臺灣證券交易所 (MI_INDEX / BWIBBU_d / T86) & 證券櫃檯買賣中心 (TPEx)",
                     },
                 },
             )
@@ -400,12 +402,13 @@ def main():
 
     db.init_db()
 
-    # Check if we need an initial sync on startup
+    # Check if we need an initial sync on startup (including first-time TPEx OTC backfill)
     total_cnt, _ = db.get_stock_count()
+    tpex_cnt, _ = db.get_stock_count("TPEx")
     sync_info = db.get_meta("sync_info") or {}
     now = datetime.now(TW_TZ)
     today_str = now.strftime("%Y-%m-%d")
-    needs_initial = total_cnt == 0 or (
+    needs_initial = total_cnt == 0 or tpex_cnt == 0 or (
         now.weekday() < 5
         and now.hour >= 15
         and sync_info.get("market_date") != today_str

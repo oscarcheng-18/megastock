@@ -300,6 +300,7 @@
               : r.foreign_consec_sell >= 2
               ? `<span class="mini-badge sell">連賣 ${r.foreign_consec_sell} 天</span>`
               : "";
+          const otcBadge = r.market === "TPEx" ? `<span class="mini-badge otc">上櫃</span>` : "";
           const etfBadge = r.is_etf ? `<span class="mini-badge">ETF</span>` : "";
           const ma60Badge =
             r.close_price != null && r.ma60 != null
@@ -320,6 +321,7 @@
                 <button type="button" class="stock-link" data-analyze="${escapeHtml(r.code)}">
                   <span class="stock-link-code num">${escapeHtml(r.code)}</span>
                   <span class="stock-link-name">${escapeHtml(r.name || "同步中…")}</span>
+                  ${otcBadge}
                   ${etfBadge}
                   ${ma60Badge}
                 </button>
@@ -463,7 +465,7 @@
         items = res.items || [];
         activeIdx = -1;
         if (!items.length) {
-          menuEl.innerHTML = `<div class="ac-item"><span class="ac-price">找不到符合「${escapeHtml(q)}」的上市股票</span></div>`;
+          menuEl.innerHTML = `<div class="ac-item"><span class="ac-price">找不到符合「${escapeHtml(q)}」的上市或上櫃標的</span></div>`;
         } else {
           menuEl.innerHTML = items
             .map(
@@ -472,6 +474,7 @@
               <div class="ac-left">
                 <span class="ac-code num">${escapeHtml(it.code)}</span>
                 <span class="ac-name">${escapeHtml(it.name)}</span>
+                ${it.market === "TPEx" ? '<span class="mini-badge otc">上櫃</span>' : ""}
                 ${it.is_etf ? '<span class="mini-badge">ETF</span>' : ""}
               </div>
               <span class="ac-price num">${fmtPrice(it.close_price)}</span>
@@ -597,7 +600,11 @@
     const b = d.basic;
     $("detail-name").textContent = b.name;
     $("detail-code").textContent = b.code;
-    $("detail-etf-badge").classList.toggle("hidden", !b.is_etf);
+    const isOtc = b.market === "TPEx";
+    $("detail-otc-badge").classList.toggle("hidden", !isOtc);
+    const etfEl = $("detail-etf-badge");
+    etfEl.textContent = isOtc ? "上櫃 ETF" : "上市 ETF";
+    etfEl.classList.toggle("hidden", !b.is_etf);
 
     $("detail-close").textContent = fmtPrice(b.close_price);
     const chgEl = $("detail-change");
@@ -608,11 +615,11 @@
     updateDetailWatchlistBtn();
 
     $("detail-pe").textContent = b.pe_ratio != null ? fmtNum(b.pe_ratio, 2) : "—";
-    $("detail-pe-sub").textContent = b.is_etf ? "ETF 無本益比" : "倍（證交所）";
+    $("detail-pe-sub").textContent = b.is_etf ? "ETF 無本益比" : isOtc ? "倍（櫃買中心）" : "倍（證交所）";
 
     $("detail-yield").textContent =
       b.dividend_yield != null ? `${fmtNum(b.dividend_yield, 2)}%` : "—";
-    $("detail-yield-sub").textContent = b.is_etf ? "近一年除息推估" : "證交所殖利率";
+    $("detail-yield-sub").textContent = b.is_etf ? "近一年除息推估" : isOtc ? "櫃買中心殖利率" : "證交所殖利率";
 
     $("detail-pb").textContent = b.pb_ratio != null ? fmtNum(b.pb_ratio, 2) : "—";
 
@@ -802,6 +809,7 @@
         "f-min-vol",
       ].forEach((id) => ($(id).value = ""));
       $("f-include-etf").checked = false;
+      if ($("f-market")) $("f-market").value = "ALL";
     };
     clearAll();
 
@@ -849,6 +857,10 @@
     if ($("f-include-etf").checked) {
       params.set("include_etf", "1");
     }
+    const marketVal = $("f-market") ? $("f-market").value : "ALL";
+    if (marketVal && marketVal !== "ALL") {
+      params.set("market", marketVal);
+    }
     params.set("sort_by", state.screenerSort.key);
     params.set("sort_dir", state.screenerSort.dir);
 
@@ -866,7 +878,9 @@
 
   function renderScreener(res) {
     const items = res.items || [];
-    const scopeText = $("f-include-etf").checked ? "上市股票與 ETF" : "上市股票";
+    const mVal = $("f-market") ? $("f-market").value : "ALL";
+    const marketPrefix = mVal === "TWSE" ? "上市" : mVal === "TPEx" ? "上櫃" : "上市／上櫃";
+    const scopeText = $("f-include-etf").checked ? `${marketPrefix}股票與 ETF` : `${marketPrefix}股票`;
     $("screener-summary").innerHTML = `符合條件：<strong>${res.matched_count.toLocaleString(
       "zh-TW"
     )}</strong> 檔（篩選母體：${res.universe_count.toLocaleString("zh-TW")} 檔${scopeText}）`;
@@ -894,6 +908,7 @@
                 <button type="button" class="stock-link" data-analyze="${escapeHtml(r.code)}">
                   <span class="stock-link-code num">${escapeHtml(r.code)}</span>
                   <span class="stock-link-name">${escapeHtml(r.name)}</span>
+                  ${r.market === "TPEx" ? '<span class="mini-badge otc">上櫃</span>' : ""}
                   ${r.is_etf ? '<span class="mini-badge">ETF</span>' : ""}
                 </button>
               </td>
@@ -979,6 +994,7 @@
                 <button type="button" class="stock-link" data-analyze="${escapeHtml(r.code)}">
                   <span class="stock-link-code num">${escapeHtml(r.code)}</span>
                   <span class="stock-link-name">${escapeHtml(r.name)}</span>
+                  ${r.market === "TPEx" ? '<span class="mini-badge otc">上櫃</span>' : ""}
                   <span class="mini-badge">ETF</span>
                 </button>
                 ${prevHint}

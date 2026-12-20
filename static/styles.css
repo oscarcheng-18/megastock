@@ -272,7 +272,8 @@ html, body {
 }
 
 .text-input,
-.field input {
+.field input,
+.field select {
   height: 36px;
   padding: 0 11px;
   border: 1px solid var(--border-strong);
@@ -286,7 +287,8 @@ html, body {
 }
 
 .text-input:focus,
-.field input:focus {
+.field input:focus,
+.field select:focus {
   border-color: var(--brand);
   box-shadow: 0 0 0 3px rgba(30, 58, 95, 0.1);
 }
@@ -747,6 +749,11 @@ html, body {
 .mini-badge.sell {
   background: var(--down-bg);
   color: var(--down);
+}
+
+.mini-badge.otc {
+  background: #ede9fe;
+  color: #5b21b6;
 }
 
 .text-up { color: var(--up); }
@@ -1215,11 +1222,13 @@ html, body {
   color: var(--ink-secondary);
 }
 
-.field input {
+.field input,
+.field select {
   width: 100%;
 }
 
 .filter-actions {
+  grid-column: 1 / -1;
   display: flex;
   align-items: center;
   justify-content: flex-end;
