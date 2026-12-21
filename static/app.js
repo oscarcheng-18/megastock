@@ -9,7 +9,6 @@
     overview: null,
     watchlistSort: { key: null, dir: "desc" },
     currentDetail: null,
-    klineMode: "raw", // "raw" | "adj"
     screenerLoaded: false,
     screenerSort: { key: "dividend_yield", dir: "desc" },
     screenerRows: [],
@@ -575,47 +574,13 @@
 
       // Render charts after container becomes visible
       requestAnimationFrame(() => {
-        renderActiveKline();
+        klineChart.setData(detail.candles, { exEvents: detail.ex_events_6m || [] });
         instChart.setData(detail.inst_20d);
       });
     } catch (e) {
       $("analysis-loading").classList.add("hidden");
       $("analysis-error").textContent = e.message || "查詢個股資料失敗";
       $("analysis-error").classList.remove("hidden");
-    }
-  }
-
-  function renderActiveKline() {
-    const d = state.currentDetail;
-    if (!d || !klineChart) return;
-    const isAdj = state.klineMode === "adj";
-    const series = isAdj && d.candles_adj && d.candles_adj.length ? d.candles_adj : d.candles;
-    const exEvents = d.ex_events_6m || [];
-
-    klineChart.setData(series, {
-      modeLabel: isAdj ? "還原" : "",
-      exEvents: isAdj ? exEvents : [],
-    });
-
-    const noteEl = $("kline-adj-note");
-    if (!noteEl) return;
-    if (isAdj) {
-      if (exEvents.length) {
-        const listStr = exEvents
-          .map(
-            (ev) =>
-              `${ev.date}（${ev.kind || "息"} ${Number(ev.dividend || 0).toLocaleString("zh-TW", {
-                maximumFractionDigits: 3,
-              })} 元）`
-          )
-          .join("、");
-        noteEl.textContent = `向前復權還原 K 線｜近半年除權息紀錄：${listStr}（依除權息參考價比例向前還原價格並重算 MA20 / MA60）`;
-      } else {
-        noteEl.textContent = "向前復權還原 K 線｜近半年內無除權息事件，走勢與原始 K 線相同。";
-      }
-      noteEl.classList.remove("hidden");
-    } else {
-      noteEl.classList.add("hidden");
     }
   }
 
@@ -1123,17 +1088,6 @@
       } else {
         addWatchlistCode(code);
       }
-    });
-
-    // K-line raw / adjusted mode toggle
-    $("kline-mode-toggle").addEventListener("click", (e) => {
-      const btn = e.target.closest(".seg-btn");
-      if (!btn) return;
-      state.klineMode = btn.dataset.mode === "adj" ? "adj" : "raw";
-      $("kline-mode-toggle")
-        .querySelectorAll(".seg-btn")
-        .forEach((b) => b.classList.toggle("active", b === btn));
-      renderActiveKline();
     });
 
     // Institutional chart mode toggle

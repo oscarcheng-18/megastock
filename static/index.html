@@ -247,22 +247,16 @@
             <div class="chart-header">
               <div>
                 <h3>近半年日 K 線與均線（MA20 / MA60）</h3>
-                <p class="card-desc">紅 K 表收盤 ≥ 開盤，綠 K 表收盤 &lt; 開盤；可切換「原始 K 線」與「還原除權息 K 線」。</p>
+                <p class="card-desc">紅 K 表收盤 ≥ 開盤，綠 K 表收盤 &lt; 開盤；圖上標註近半年除權息日期與金額，移動滑鼠可檢視各交易日數值。</p>
               </div>
-              <div class="chart-controls-right">
-                <div class="segmented" id="kline-mode-toggle">
-                  <button type="button" class="seg-btn active" data-mode="raw">原始 K 線</button>
-                  <button type="button" class="seg-btn" data-mode="adj">還原除權息 K 線</button>
-                </div>
-                <div class="chart-legend">
-                  <span class="legend-item"><i class="swatch swatch-up"></i>紅 K</span>
-                  <span class="legend-item"><i class="swatch swatch-down"></i>綠 K</span>
-                  <span class="legend-item"><i class="swatch swatch-ma20"></i>20 日均線</span>
-                  <span class="legend-item"><i class="swatch swatch-ma60"></i>60 日均線</span>
-                </div>
+              <div class="chart-legend">
+                <span class="legend-item"><i class="swatch swatch-up"></i>紅 K</span>
+                <span class="legend-item"><i class="swatch swatch-down"></i>綠 K</span>
+                <span class="legend-item"><i class="swatch swatch-ma20"></i>20 日均線</span>
+                <span class="legend-item"><i class="swatch swatch-ma60"></i>60 日均線</span>
+                <span class="legend-item"><i class="swatch swatch-ex"></i>除權息</span>
               </div>
             </div>
-            <div class="kline-adj-note hidden" id="kline-adj-note"></div>
             <div class="ohlc-readout num" id="kline-readout">
               滑鼠移至圖表上可檢視當日開盤、最高、最低、收盤、成交量與均線
             </div>

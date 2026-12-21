@@ -103,7 +103,7 @@
     }
 
     _getPad() {
-      return { top: 14, right: 64, bottom: 26, left: 22 };
+      return { top: 24, right: 64, bottom: 26, left: 22 };
     }
 
     _xToIdx(x, width) {
@@ -295,8 +295,10 @@
       drawMA("ma20", COLORS.ma20);
       drawMA("ma60", COLORS.ma60);
 
-      // Draw ex-dividend / ex-right vertical markers when present (adjusted mode)
+      // Draw ex-dividend / ex-right vertical lines with date & amount pills on original K-line
       if (Object.keys(this.exEventsByDate).length > 0) {
+        const placedBoxes = [];
+        ctx.font = '600 10.5px "Noto Sans TC", "JetBrains Mono", sans-serif';
         for (let i = 0; i < n; i++) {
           const ev = this.exEventsByDate[data[i].date];
           if (!ev) continue;
@@ -311,16 +313,35 @@
           ctx.stroke();
           ctx.restore();
 
+          const shortDate = ev.date.slice(5).replace("-", "/");
+          const shortKind = String(ev.kind || "息").replace("除", "");
+          const amtStr = Number(ev.dividend || 0).toLocaleString("zh-TW", {
+            maximumFractionDigits: 3,
+          });
+          const label = `${shortDate} ${shortKind}${amtStr}元`;
+          const textW = ctx.measureText(label).width;
+          const boxW = Math.ceil(textW) + 10;
+          const boxH = 16;
+
+          let bx = Math.round(cx - boxW / 2);
+          bx = Math.max(pad.left, Math.min(pad.left + plotW - boxW, bx));
+          let by = 4;
+          for (const prev of placedBoxes) {
+            if (!(bx + boxW + 4 < prev.x || bx > prev.x + prev.w + 4) && Math.abs(by - prev.y) < boxH + 2) {
+              by = prev.y + boxH + 3;
+            }
+          }
+          placedBoxes.push({ x: bx, y: by, w: boxW });
+
           ctx.fillStyle = "#fef3c7";
           ctx.strokeStyle = "#f59e0b";
           ctx.lineWidth = 1;
-          ctx.fillRect(cx - 8, pad.top + 2, 16, 14);
-          ctx.strokeRect(cx - 8, pad.top + 2, 16, 14);
+          ctx.fillRect(bx, by, boxW, boxH);
+          ctx.strokeRect(bx, by, boxW, boxH);
           ctx.fillStyle = "#92400e";
-          ctx.font = 'bold 10px "Noto Sans TC", sans-serif';
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
-          ctx.fillText("除", cx, pad.top + 9);
+          ctx.fillText(label, bx + boxW / 2, by + boxH / 2 + 0.5);
         }
       }
 
