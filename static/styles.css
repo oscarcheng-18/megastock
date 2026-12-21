@@ -524,6 +524,8 @@ html, body {
   align-items: center;
   gap: 7px;
   margin-bottom: -1px;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: color 0.15s, border-color 0.15s;
 }
 
@@ -1470,5 +1472,35 @@ html, body {
   }
   .kline-box {
     height: 300px;
+  }
+  .tabs-nav {
+    gap: 2px;
+    justify-content: space-between;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .tabs-nav::-webkit-scrollbar {
+    display: none;
+  }
+  .tab-btn {
+    font-size: 13px;
+    padding: 9px 6px;
+    gap: 4px;
+  }
+  .tab-count {
+    font-size: 10.5px;
+    padding: 0 5px;
+  }
+}
+
+@media (max-width: 390px) {
+  .tab-btn {
+    font-size: 12px;
+    padding: 9px 4px;
+    gap: 3px;
+  }
+  .tab-count {
+    font-size: 10px;
+    padding: 0 4px;
   }
 }
