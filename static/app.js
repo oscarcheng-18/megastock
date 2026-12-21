@@ -165,8 +165,7 @@
       renderTaiex(data.taiex);
       renderWatchlist(data.watchlist, data.sync);
       renderAnalysisQuickChips(data.watchlist);
-      const etfCnt = (data.watchlist || []).filter((w) => w.is_etf || String(w.code || "").startsWith("00")).length;
-      $("dividends-count").textContent = String(etfCnt);
+      $("dividends-count").textContent = String((data.watchlist || []).length);
       if (state.activeTab === "dividends") {
         loadDividends();
       }
@@ -792,6 +791,32 @@
       $("detail-backtest-date").textContent = "回測區間：—";
       $("detail-backtest-source").textContent = `資料來源：${bt?.source || "—"}`;
     }
+
+    // Recent 7-Day Stock News
+    const newsItems = d.news_7d || [];
+    const newsMeta = d.news_meta || {};
+    const newsListEl = $("detail-news-list");
+    if (newsItems.length) {
+      newsListEl.innerHTML = newsItems
+        .map(
+          (n) => `
+        <li class="news-item">
+          <a class="news-link" href="${escapeHtml(n.link)}" target="_blank" rel="noopener noreferrer">
+            <span class="news-title">${escapeHtml(n.title)}</span>
+            <span class="news-meta">
+              <span class="mini-badge">${escapeHtml(n.source || "新聞")}</span>
+              <span class="num">${escapeHtml(n.published_at || "")}</span>
+            </span>
+          </a>
+        </li>
+      `
+        )
+        .join("");
+    } else {
+      newsListEl.innerHTML = `<li class="news-empty">最近一週暫無相關財經新聞紀錄。</li>`;
+    }
+    $("detail-news-date").textContent = `新聞區間：${newsMeta.date_range || "近 7 日"}`;
+    $("detail-news-source").textContent = `資料來源：${newsMeta.source || "Google 新聞 / FinMind 公開資料"}`;
   }
 
   // Section 2: Stock Screener
@@ -943,10 +968,10 @@
     $("screener-meta-source").textContent = `資料來源：${m.source || "臺灣證券交易所"}`;
   }
 
-  // Section 4: ETF Dividend Calendar
+  // Section 4: Watchlist Dividend Calendar (Stocks + ETFs)
   async function loadDividends(force = false) {
     const tbody = $("dividends-tbody");
-    tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">載入自選股 ETF 配息資料中…</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">載入自選股配息資料中…</td></tr>`;
     try {
       const res = await apiFetch(`/api/dividends${force ? "?refresh=1" : ""}`);
       renderDividends(res);
@@ -961,17 +986,25 @@
     const tbody = $("dividends-tbody");
 
     if (!items.length) {
-      tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">目前自選股中沒有上市 ETF，可至「自選股」加入（例如 0050、0056、00713）。</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">目前自選股為空，請先至「自選股」加入個股或 ETF。</td></tr>`;
     } else {
       tbody.innerHTML = items
         .map((r) => {
           const exCell = r.next_ex_date
             ? `<strong>${escapeHtml(r.next_ex_date)}</strong>`
             : `<span class="text-flat">待公告</span>`;
-          const payoutCell =
-            r.payout_per_unit != null
-              ? `<strong>${Number(r.payout_per_unit).toLocaleString("zh-TW", { minimumFractionDigits: 2, maximumFractionDigits: 4 })} 元</strong>`
-              : `<span class="text-flat">待公告</span>`;
+
+          let payoutCell = `<span class="text-flat">待公告</span>`;
+          if (r.payout_per_unit != null && r.stock_dividend != null) {
+            const cashStr = Number(r.payout_per_unit).toLocaleString("zh-TW", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+            const stkStr = Number(r.stock_dividend).toLocaleString("zh-TW", { maximumFractionDigits: 4 });
+            payoutCell = `<strong>現金 ${cashStr}＋股票 ${stkStr} 元</strong>`;
+          } else if (r.payout_per_unit != null) {
+            payoutCell = `<strong>${Number(r.payout_per_unit).toLocaleString("zh-TW", { minimumFractionDigits: 2, maximumFractionDigits: 4 })} 元</strong>`;
+          } else if (r.stock_dividend != null) {
+            payoutCell = `<strong>股票 ${Number(r.stock_dividend).toLocaleString("zh-TW", { maximumFractionDigits: 4 })} 元</strong>`;
+          }
+
           const payCell = r.payment_date
             ? escapeHtml(r.payment_date)
             : `<span class="text-flat">待公告</span>`;
@@ -980,12 +1013,21 @@
             r.status === "announced"
               ? `<span class="mini-badge buy">已公告</span>`
               : r.status === "partial"
-              ? `<span class="mini-badge">金額待公告</span>`
+              ? `<span class="mini-badge">部分待公告</span>`
               : `<span class="mini-badge">待公告</span>`;
 
+          const unitLabel = r.is_etf ? "每單位" : "每股";
+          const prevParts = [];
+          if (r.last_payout != null) {
+            prevParts.push(`${unitLabel} ${Number(r.last_payout).toLocaleString("zh-TW", { maximumFractionDigits: 4 })} 元`);
+          }
+          if (r.last_stock_dividend != null) {
+            prevParts.push(`配股 ${Number(r.last_stock_dividend).toLocaleString("zh-TW", { maximumFractionDigits: 4 })} 元`);
+          }
+          const prevPayNote = r.last_payment_date ? `，發放日 ${escapeHtml(r.last_payment_date)}` : "";
           const prevHint =
-            r.last_ex_date && r.last_payout != null
-              ? `<span class="cell-sub">前次除息：${escapeHtml(r.last_ex_date)}（每單位 ${Number(r.last_payout).toLocaleString("zh-TW", { maximumFractionDigits: 4 })} 元）</span>`
+            r.last_ex_date && prevParts.length
+              ? `<span class="cell-sub">前次除息：${escapeHtml(r.last_ex_date)}（${prevParts.join("＋")}${prevPayNote}）</span>`
               : "";
 
           return `
@@ -995,7 +1037,7 @@
                   <span class="stock-link-code num">${escapeHtml(r.code)}</span>
                   <span class="stock-link-name">${escapeHtml(r.name)}</span>
                   ${r.market === "TPEx" ? '<span class="mini-badge otc">上櫃</span>' : ""}
-                  <span class="mini-badge">ETF</span>
+                  ${r.is_etf ? '<span class="mini-badge">ETF</span>' : ""}
                 </button>
                 ${prevHint}
               </td>
@@ -1011,7 +1053,7 @@
 
     const m = res.meta || {};
     $("dividends-meta-date").textContent = `資料日期：${m.data_date || "—"}`;
-    $("dividends-meta-source").textContent = `資料來源：${m.source || "臺灣證券交易所 / FinMind 公開資料"}`;
+    $("dividends-meta-source").textContent = `資料來源：${m.source || "臺灣證券交易所、證券櫃檯買賣中心 & FinMind 公開資料"}`;
   }
 
   // Init & Event Bindings

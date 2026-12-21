@@ -12,7 +12,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from datetime import datetime, date, timedelta, timezone
+from email.utils import parsedate_to_datetime
 
 import db
 
@@ -1110,7 +1112,7 @@ def fetch_stock_detail(code: str, force_refresh: bool = False):
     expected_date = basic.get("price_date") or ""
     if not force_refresh:
         cached = db.get_cached_stock_detail(code, expected_date)
-        if cached and "backtest" in cached and "ex_events_6m" in cached:
+        if cached and "backtest" in cached and "ex_events_6m" in cached and "news_7d" in cached:
             # Refresh live basic fields (in case watchlist/snapshot updated)
             cached["basic"] = basic
             return cached, None
@@ -1291,6 +1293,7 @@ def fetch_stock_detail(code: str, force_refresh: bool = False):
 
     plain_summary = _build_plain_summary(basic, candles_6m, inst_20d, eps_4q, etf_dividends)
     backtest = compute_ma_backtest(code, finmind_rows=raw_prices, market=basic.get("market") or "TWSE")
+    news_7d, news_meta = fetch_stock_news_7d(code, basic.get("name") or code)
 
     latest_candle_date = candles_6m[-1]["date"] if candles_6m else basic.get("price_date")
     latest_inst_date = inst_20d[-1]["date"] if inst_20d else basic.get("inst_latest_date")
@@ -1307,6 +1310,8 @@ def fetch_stock_detail(code: str, force_refresh: bool = False):
         "etf_dividends": etf_dividends[-6:],
         "plain_summary": plain_summary,
         "backtest": backtest,
+        "news_7d": news_7d,
+        "news_meta": news_meta,
         "meta": {
             "price_date": latest_candle_date,
             "valuation_date": basic.get("valuation_date") or basic.get("price_date"),
@@ -1384,9 +1389,9 @@ def _fetch_twse_etf_div_tables(force: bool = False):
     except Exception:
         pass
 
-    # 2. TWSE 除權除息預告表 (TWT48U): merge any newly announced upcoming dates/amounts
+    # 2. TWSE 除權除息預告表 (TWT48U): include BOTH listed stocks and ETFs
     try:
-        t48 = _http_get_json("https://www.twse.com.tw/rwd/zh/exRight/TWT48U?response=json", timeout=18, retries=1)
+        t48 = _http_get_json("https://www.twse.com.tw/rwd/zh/exRight/TWT48U?response=json", timeout=15, retries=1)
         rows = t48.get("data") or []
         if rows:
             sources_used.append("臺灣證券交易所 (除權除息預告表 TWT48U)")
@@ -1394,38 +1399,46 @@ def _fetch_twse_etf_div_tables(force: bool = False):
             if not r or len(r) < 8:
                 continue
             code = str(r[1]).strip().upper()
-            if not code.startswith("00"):
+            if not code:
                 continue
             ex_date = _parse_roc_zh_date(r[0])
             amt_raw = str(r[7] or "")
             amt = None if "待公告" in amt_raw else _parse_float(amt_raw)
+            stock_ratio = _parse_float(r[4]) if len(r) > 4 else None
+            stock_div = round(stock_ratio / 100.0, 4) if (stock_ratio is not None and stock_ratio > 0) else None
             if not ex_date:
                 continue
             key = (code, ex_date)
-            cur = by_code_ex.get(key) or {"code": code, "ex_date": ex_date, "payout": None, "payment_date": None}
+            cur = by_code_ex.get(key) or {"code": code, "ex_date": ex_date, "payout": None, "stock_dividend": None, "payment_date": None}
             if cur["payout"] is None and amt is not None and amt > 0:
                 cur["payout"] = amt
+            if cur.get("stock_dividend") is None and stock_div is not None and stock_div > 0:
+                cur["stock_dividend"] = stock_div
             by_code_ex[key] = cur
     except Exception:
         pass
 
-    # 3. TPEx 上櫃除權除息預告表 (tpex_exright_prepost): cover OTC ETFs
+    # 3. TPEx 上櫃除權除息預告表 (tpex_exright_prepost): include BOTH OTC stocks and OTC ETFs
     try:
-        tpex_ex = _http_get_json("https://www.tpex.org.tw/openapi/v1/tpex_exright_prepost", timeout=18, retries=1)
+        tpex_ex = _http_get_json("https://www.tpex.org.tw/openapi/v1/tpex_exright_prepost", timeout=10, retries=0)
         if isinstance(tpex_ex, list) and tpex_ex:
             sources_used.append("證券櫃檯買賣中心 (TPEx 除權除息預告表)")
         for r in tpex_ex if isinstance(tpex_ex, list) else []:
             code = str(r.get("SecuritiesCompanyCode") or "").strip().upper()
-            if not code.startswith("00"):
+            if not code:
                 continue
             ex_date = _fmt_twse_date(r.get("ExRrightsExDividendDate") or "")
             amt = _parse_float(r.get("CashDividend"))
+            stock_ratio = _parse_float(r.get("StockDividendRatio"))
+            stock_div = round(stock_ratio / 100.0, 4) if (stock_ratio is not None and stock_ratio > 0) else None
             if not ex_date:
                 continue
             key = (code, ex_date)
-            cur = by_code_ex.get(key) or {"code": code, "ex_date": ex_date, "payout": None, "payment_date": None}
+            cur = by_code_ex.get(key) or {"code": code, "ex_date": ex_date, "payout": None, "stock_dividend": None, "payment_date": None}
             if cur["payout"] is None and amt is not None and amt > 0:
                 cur["payout"] = amt
+            if cur.get("stock_dividend") is None and stock_div is not None and stock_div > 0:
+                cur["stock_dividend"] = stock_div
             by_code_ex[key] = cur
     except Exception:
         pass
@@ -1443,8 +1456,8 @@ def _fetch_twse_etf_div_tables(force: bool = False):
 
 
 def _fetch_finmind_etf_dividends(code: str):
-    """Fallback: fetch ETF dividend records from FinMind TaiwanStockDividend."""
-    start = (datetime.now(TW_TZ).date() - timedelta(days=400)).strftime("%Y-%m-%d")
+    """Fetch dividend records (both regular stocks and ETFs) from FinMind TaiwanStockDividend."""
+    start = (datetime.now(TW_TZ).date() - timedelta(days=450)).strftime("%Y-%m-%d")
     url = "https://api.finmindtrade.com/api/v4/data?" + urllib.parse.urlencode(
         {"dataset": "TaiwanStockDividend", "data_id": code, "start_date": start}
     )
@@ -1452,16 +1465,24 @@ def _fetch_finmind_etf_dividends(code: str):
     try:
         res = _http_get_json(url, timeout=12, retries=1)
         for r in res.get("data") or []:
-            ex_date = _parse_roc_zh_date(r.get("CashExDividendTradingDate"))
+            ex_date = _parse_roc_zh_date(r.get("CashExDividendTradingDate")) or _parse_roc_zh_date(
+                r.get("StockExDividendTradingDate")
+            )
             if not ex_date:
                 continue
             pay_date = _parse_roc_zh_date(r.get("CashDividendPaymentDate"))
-            amt = _parse_float(r.get("CashEarningsDistribution"))
+            cash_amt = (_parse_float(r.get("CashEarningsDistribution")) or 0.0) + (
+                _parse_float(r.get("CashStatutorySurplus")) or 0.0
+            )
+            stock_amt = (_parse_float(r.get("StockEarningsDistribution")) or 0.0) + (
+                _parse_float(r.get("StockStatutorySurplus")) or 0.0
+            )
             out.append(
                 {
                     "code": code,
                     "ex_date": ex_date,
-                    "payout": amt if (amt is not None and amt > 0) else None,
+                    "payout": round(cash_amt, 4) if cash_amt > 0 else None,
+                    "stock_dividend": round(stock_amt, 4) if stock_amt > 0 else None,
                     "payment_date": pay_date,
                 }
             )
@@ -1471,37 +1492,169 @@ def _fetch_finmind_etf_dividends(code: str):
     return out
 
 
-def fetch_etf_dividend_calendar(watchlist_etfs: list, force: bool = False):
-    """Build upcoming dividend calendar for all ETFs in the user's watchlist."""
+def fetch_stock_news_7d(code: str, name: str, limit: int = 10):
+    """Fetch recent 7-day stock-related news via Google News RSS (zh-TW) with FinMind fallback."""
+    now = datetime.now(TW_TZ)
+    cutoff_dt = now - timedelta(days=7)
+    start_str = cutoff_dt.strftime("%Y-%m-%d")
+    today_str = now.strftime("%Y-%m-%d")
+    noise_sources = ("Facebook", "YouTube", "Instagram", "Threads", "爆料同學會", "Dcard")
+
+    items = []
+    source_used = "Google 新聞 (繁體中文財經)"
+
+    # 1. Primary: Google News RSS (fresh up-to-the-minute 7-day coverage)
+    try:
+        q = f'(("{name}" (股價 OR 台股 OR 營收 OR 財報 OR 法人 OR 配息 OR ETF OR 漲 OR 跌 OR 股)) OR "{code}") when:7d'
+        url = f"https://news.google.com/rss/search?q={urllib.parse.quote(q)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+        req = urllib.request.Request(url, headers=HEADERS)
+        with urllib.request.urlopen(req, timeout=10, context=SSL_CTX) as resp:
+            xml_txt = resp.read().decode("utf-8", errors="replace")
+        root = ET.fromstring(xml_txt)
+        parsed = []
+        seen_titles = set()
+        for it in root.findall(".//item"):
+            raw_title = (it.findtext("title") or "").strip().replace("\n", " ")
+            src = (it.findtext("source") or "").strip()
+            link = (it.findtext("link") or "").strip()
+            pub = (it.findtext("pubDate") or "").strip()
+            if not raw_title or not link:
+                continue
+            if any(ns in src or ns in raw_title for ns in noise_sources):
+                continue
+            title = raw_title
+            if src and title.endswith(f" - {src}"):
+                title = title[: -(len(src) + 3)].strip()
+            if name not in title and code not in title:
+                continue
+            norm_key = re.sub(r"\s+", "", title)[:40]
+            if norm_key in seen_titles:
+                continue
+            seen_titles.add(norm_key)
+            try:
+                dt = parsedate_to_datetime(pub).astimezone(TW_TZ)
+            except Exception:
+                continue
+            if dt < cutoff_dt:
+                continue
+            parsed.append(
+                (
+                    dt,
+                    {
+                        "title": title,
+                        "source": src or "新聞",
+                        "link": link,
+                        "published_at": dt.strftime("%Y-%m-%d %H:%M"),
+                    },
+                )
+            )
+        parsed.sort(key=lambda x: x[0], reverse=True)
+        items = [x[1] for x in parsed[:limit]]
+    except Exception:
+        items = []
+
+    # 2. Fallback: FinMind TaiwanStockNews if Google News returned nothing
+    if not items:
+        try:
+            u = "https://api.finmindtrade.com/api/v4/data?" + urllib.parse.urlencode(
+                {"dataset": "TaiwanStockNews", "data_id": code, "start_date": start_str}
+            )
+            res = _http_get_json(u, timeout=10, retries=0)
+            rows = res.get("data") or []
+            seen = set()
+            fallback_list = []
+            for r in reversed(rows):
+                title = str(r.get("title") or "").strip()
+                src = str(r.get("source") or "").strip()
+                link = str(r.get("link") or "").strip()
+                d_str = str(r.get("date") or "").strip()
+                if not title or not link or any(ns in src or ns in title for ns in noise_sources):
+                    continue
+                if src and title.endswith(f" - {src}"):
+                    title = title[: -(len(src) + 3)].strip()
+                key = re.sub(r"\s+", "", title)[:40]
+                if key in seen:
+                    continue
+                seen.add(key)
+                fallback_list.append(
+                    {
+                        "title": title,
+                        "source": src or "FinMind 新聞",
+                        "link": link,
+                        "published_at": d_str[:16],
+                    }
+                )
+                if len(fallback_list) >= limit:
+                    break
+            if fallback_list:
+                items = fallback_list
+                source_used = "FinMind (TaiwanStockNews)"
+        except Exception:
+            pass
+
+    meta = {
+        "date_range": f"{start_str}～{today_str}",
+        "updated_at": now.strftime("%Y-%m-%d %H:%M"),
+        "source": source_used,
+    }
+    return items, meta
+
+
+def fetch_etf_dividend_calendar(watchlist_items: list, force: bool = False):
+    """Build upcoming dividend calendar for ALL items (regular stocks + ETFs) in the user's watchlist."""
     now = datetime.now(TW_TZ)
     today_str = now.strftime("%Y-%m-%d")
     # After 14:00 (post-market), today's ex-dividend has already occurred; look for strictly future dates
     strictly_after = now.hour >= 14
 
     twse_grouped, sources_used = _fetch_twse_etf_div_tables(force=force)
-    used_finmind = False
+
+    # Fetch FinMind TaiwanStockDividend in parallel for regular stocks & OTC ETFs (and any item missing payment_date)
+    need_fm = []
+    for w in watchlist_items:
+        code = w["code"]
+        recs = twse_grouped.get(code) or []
+        is_etf = bool(w.get("is_etf") or str(code).startswith("00"))
+        if (not is_etf) or (not recs) or (w.get("market") == "TPEx" and not any(r.get("payment_date") for r in recs)):
+            need_fm.append(code)
+
+    fm_by_code = {}
+    if need_fm:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(5, len(need_fm))) as pool:
+            fmap = {pool.submit(_fetch_finmind_etf_dividends, c): c for c in need_fm}
+            for fut in concurrent.futures.as_completed(fmap):
+                c = fmap[fut]
+                try:
+                    res_list = fut.result()
+                    if res_list:
+                        fm_by_code[c] = res_list
+                except Exception:
+                    pass
+
+    used_finmind = bool(fm_by_code)
 
     items = []
-    for idx, w in enumerate(watchlist_etfs):
+    for idx, w in enumerate(watchlist_items):
         code = w["code"]
         name = w.get("name") or code
+        is_etf = bool(w.get("is_etf") or str(code).startswith("00"))
         recs = list(twse_grouped.get(code) or [])
 
-        if not recs or (w.get("market") == "TPEx" and not any(r.get("payment_date") for r in recs)):
-            fm_recs = _fetch_finmind_etf_dividends(code)
-            if fm_recs:
-                merged = {r["ex_date"]: dict(r) for r in recs}
-                for fr in fm_recs:
-                    cur = merged.get(fr["ex_date"])
-                    if not cur:
-                        merged[fr["ex_date"]] = dict(fr)
-                    else:
-                        if cur.get("payout") is None and fr.get("payout") is not None:
-                            cur["payout"] = fr["payout"]
-                        if not cur.get("payment_date") and fr.get("payment_date"):
-                            cur["payment_date"] = fr["payment_date"]
-                recs = sorted(merged.values(), key=lambda x: x["ex_date"])
-                used_finmind = True
+        fm_recs = fm_by_code.get(code)
+        if fm_recs:
+            merged = {r["ex_date"]: dict(r) for r in recs}
+            for fr in fm_recs:
+                cur = merged.get(fr["ex_date"])
+                if not cur:
+                    merged[fr["ex_date"]] = dict(fr)
+                else:
+                    if cur.get("payout") is None and fr.get("payout") is not None:
+                        cur["payout"] = fr["payout"]
+                    if cur.get("stock_dividend") is None and fr.get("stock_dividend") is not None:
+                        cur["stock_dividend"] = fr["stock_dividend"]
+                    if not cur.get("payment_date") and fr.get("payment_date"):
+                        cur["payment_date"] = fr["payment_date"]
+            recs = sorted(merged.values(), key=lambda x: x["ex_date"])
 
         upcoming = [
             r for r in recs
@@ -1516,10 +1669,12 @@ def fetch_etf_dividend_calendar(watchlist_etfs: list, force: bool = False):
         last_rec = past[-1] if past else None
 
         next_ex = next_rec["ex_date"] if next_rec else None
-        next_payout = next_rec["payout"] if next_rec else None
-        next_pay = next_rec["payment_date"] if next_rec else None
+        next_payout = next_rec.get("payout") if next_rec else None
+        next_stock_div = next_rec.get("stock_dividend") if next_rec else None
+        next_pay = next_rec.get("payment_date") if next_rec else None
 
-        if next_ex and next_payout is not None and next_pay:
+        has_any_payout = (next_payout is not None) or (next_stock_div is not None)
+        if next_ex and has_any_payout and next_pay:
             status = "announced"
         elif next_ex:
             status = "partial"
@@ -1531,13 +1686,17 @@ def fetch_etf_dividend_calendar(watchlist_etfs: list, force: bool = False):
                 "code": code,
                 "name": name,
                 "market": w.get("market") or "TWSE",
+                "is_etf": is_etf,
                 "close_price": w.get("close_price"),
                 "next_ex_date": next_ex,
                 "payout_per_unit": next_payout,
+                "stock_dividend": next_stock_div,
                 "payment_date": next_pay,
                 "status": status,
                 "last_ex_date": last_rec["ex_date"] if last_rec else None,
-                "last_payout": last_rec["payout"] if last_rec else None,
+                "last_payout": last_rec.get("payout") if last_rec else None,
+                "last_stock_dividend": last_rec.get("stock_dividend") if last_rec else None,
+                "last_payment_date": last_rec.get("payment_date") if last_rec else None,
                 "_order": idx,
             }
         )

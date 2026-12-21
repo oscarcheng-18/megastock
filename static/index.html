@@ -340,6 +340,24 @@
               <span id="detail-backtest-source">資料來源：—</span>
             </div>
           </div>
+
+          <!-- Recent 7-Day Stock News -->
+          <div class="card news-card" id="detail-news-card">
+            <div class="card-header compact-header">
+              <div>
+                <h3>最近一週個股相關新聞</h3>
+                <p class="card-desc">整理近 7 日公開財經新聞，點擊標題可開啟原文連結。</p>
+              </div>
+            </div>
+            <ul class="news-list" id="detail-news-list">
+              <li class="news-empty">載入近期新聞中…</li>
+            </ul>
+            <div class="source-bar">
+              <span id="detail-news-date">新聞區間：—</span>
+              <span class="source-sep">｜</span>
+              <span id="detail-news-source">資料來源：—</span>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -456,13 +474,13 @@
         </div>
       </section>
 
-      <!-- SECTION 4: ETF DIVIDEND CALENDAR -->
+      <!-- SECTION 4: DIVIDEND CALENDAR (ALL WATCHLIST STOCKS & ETFS) -->
       <section class="tab-panel" id="panel-dividends" role="tabpanel" aria-labelledby="tab-dividends">
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>自選股 ETF 配息行事曆</h2>
-              <p class="card-desc">整理自選股中所有上市／上櫃 ETF 的下一次除息日、每單位配息金額與發放日；尚未公告項目顯示「待公告」。</p>
+              <h2>自選股配息行事曆（個股與 ETF）</h2>
+              <p class="card-desc">整理自選股中所有個股與 ETF 的下一次除息日、每股／每單位配息金額與發放日；尚未公告項目顯示「待公告」。</p>
             </div>
           </div>
 
@@ -470,16 +488,16 @@
             <table class="data-table" id="dividends-table">
               <thead>
                 <tr>
-                  <th>ETF 代號 / 名稱</th>
+                  <th>股號 / 名稱</th>
                   <th class="num">下一次除息日</th>
-                  <th class="num">每單位配息（元）</th>
+                  <th class="num">每股／每單位配息（元）</th>
                   <th class="num">發放日</th>
                   <th>公告狀態</th>
                 </tr>
               </thead>
               <tbody id="dividends-tbody">
                 <tr>
-                  <td colspan="5" class="empty-cell">載入 ETF 配息行事曆中…</td>
+                  <td colspan="5" class="empty-cell">載入自選股配息行事曆中…</td>
                 </tr>
               </tbody>
             </table>
@@ -488,7 +506,7 @@
           <div class="source-bar">
             <span id="dividends-meta-date">資料日期：—</span>
             <span class="source-sep">｜</span>
-            <span id="dividends-meta-source">資料來源：臺灣證券交易所 (ETF 收益分配表 etfDiv / 除權除息預告表 TWT48U)</span>
+            <span id="dividends-meta-source">資料來源：臺灣證券交易所、證券櫃檯買賣中心 &amp; FinMind 公開資料</span>
           </div>
         </div>
       </section>

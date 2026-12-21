@@ -307,12 +307,11 @@ class AppHandler(BaseHTTPRequestHandler):
                 if client_codes is not None
                 else db.get_watchlist_stocks()
             )
-            etfs = [w for w in wl if w.get("is_etf") or str(w.get("code", "")).startswith("00")]
             try:
-                cal = data_fetcher.fetch_etf_dividend_calendar(etfs, force=force)
+                cal = data_fetcher.fetch_etf_dividend_calendar(wl, force=force)
                 self._send_json(200, cal)
             except Exception as e:
-                self._send_json(502, {"error": f"取得 ETF 配息資料時發生錯誤：{e}"})
+                self._send_json(502, {"error": f"取得配息資料時發生錯誤：{e}"})
             return
 
         if path == "/api/sync":
